@@ -1,25 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- A comic page split into panels. Stays inside the 66dp safe circle. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <!-- page -->
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M36,26 h26 l12,12 v44 a4,4 0 0 1 -4,4 h-34 a4,4 0 0 1 -4,-4 v-52 a4,4 0 0 1 4,-4 z" />
-    <!-- folded corner -->
-    <path
-        android:fillColor="#FFB8A9F5"
-        android:pathData="M62,26 v12 h12 z" />
-    <!-- text lines -->
-    <path
-        android:fillColor="#FF5B4BC4"
-        android:pathData="M42,50 h24 a2,2 0 0 1 0,4 h-24 a2,2 0 0 1 0,-4 z" />
-    <path
-        android:fillColor="#FF5B4BC4"
-        android:pathData="M42,60 h24 a2,2 0 0 1 0,4 h-24 a2,2 0 0 1 0,-4 z" />
-    <path
-        android:fillColor="#FF5B4BC4"
-        android:pathData="M42,70 h14 a2,2 0 0 1 0,4 h-14 a2,2 0 0 1 0,-4 z" />
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M36.9,25.5 H71.1 A4.75,4.75,0,0,1,75.85,30.25 V77.75 A4.75,4.75,0,0,1,71.1,82.5 H36.9 A4.75,4.75,0,0,1,32.15,77.75 V30.25 A4.75,4.75,0,0,1,36.9,25.5 Z M36.9,30.25 L71.1,30.25 L71.1,45.45 L36.9,50.2 Z M36.9,54.48 L52.1,52.38 L52.1,77.75 L36.9,77.75 Z M55.9,51.82 L71.1,49.73 L71.1,61.6 L55.9,61.6 Z M55.9,65.4 L71.1,65.4 L71.1,77.75 L55.9,77.75 Z" />
+    <path android:fillColor="#F0ABFC"
+        android:pathData="M55.9,65.4 L71.1,65.4 L71.1,77.75 L55.9,77.75 Z" />
 </vector>

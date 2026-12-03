@@ -187,7 +187,7 @@
 - **딥링크**: `lrrviewer://archive/{id}` 커스텀 스킴(서버 호스트는 가변이라 http 링크 인터셉트는 어려움).
 - **여백 자르기(crop borders)**: 가장자리 색 샘플링 → `ContentScale` 대신 `drawWithContent` 클리핑. 계산 비용 주의.
 - **다국어(`strings.xml`)**: 현재 UI 문자열은 코틀린에 한국어 하드코딩(개인용). 공개 배포 시 `values-en` 분리.
-- **아이콘 디자인**: 현재 벡터 플레이스홀더(`drawable/ic_launcher_foreground.xml`).
+- ✅ **아이콘 디자인** — v0.1.9: 자주 바탕 만화 쪽 + 테마 아이콘(DESIGN §11). 원본 `C:\dev\app-icons\gen.py`.
 - **탄코본 진행률**: `PUT /api/tankoubons/{id}/progress/{page}` 지원(묶음 단위 이어 읽기).
 - **서버 "최근 읽음" 탭**: `sortby=lastread`(서버 진행률 추적 켜진 경우)로 다른 기기에서 읽은 것도 표시.
 
