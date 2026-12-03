@@ -2,7 +2,9 @@ package com.sus7898.lrrviewer
 
 import android.annotation.SuppressLint
 import android.os.Bundle
+import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -65,6 +67,20 @@ class MainActivity : FragmentActivity() {
     private val keysBlocked: Boolean get() = graph.appLock.locked.value && graph.settingsState.value.appLock
 
     /**
+     * Mouse wheel and two-finger touchpad scroll (Rii mini keyboard, DeX). ACTION_SCROLL never reaches the pointer input of
+     * the reader's composables, although it does on other screens (docs/TROUBLESHOOTING.md I-6), so it is routed like the keys.
+     */
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_SCROLL && event.isFromSource(InputDevice.SOURCE_CLASS_POINTER) && !keysBlocked) {
+            val vertical = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+            val handled = if (vertical != 0f) ReaderKeyEvents.onWheel(-vertical, horizontal = false)
+            else ReaderKeyEvents.onWheel(event.getAxisValue(MotionEvent.AXIS_HSCROLL), horizontal = true)
+            if (handled) return true
+        }
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    /**
      * Intercept before the view hierarchy: Compose focus navigation would otherwise eat arrows/Enter from a
      * keyboard or remote (e.g. a Rii mini keyboard) and onKeyDown would never see them. Dialogs and bottom
      * sheets are separate windows, so their own keys are unaffected.
@@ -76,7 +92,13 @@ class MainActivity : FragmentActivity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val down = event.action == KeyEvent.ACTION_DOWN
         if ((down || event.action == KeyEvent.ACTION_UP) && !keysBlocked &&
-            ReaderKeyEvents.onKey(event.keyCode, isDown = down, shift = event.isShiftPressed, repeat = event.repeatCount)
+            ReaderKeyEvents.onKey(
+                event.keyCode,
+                isDown = down,
+                shift = event.isShiftPressed,
+                repeat = event.repeatCount,
+                fromMouse = event.isFromSource(InputDevice.SOURCE_MOUSE),
+            )
         ) return true
         return super.dispatchKeyEvent(event)
     }

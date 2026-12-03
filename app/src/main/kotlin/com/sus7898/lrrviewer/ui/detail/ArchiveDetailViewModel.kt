@@ -45,6 +45,9 @@ class ArchiveDetailViewModel(
     private val _state = MutableStateFlow(UiState(canEdit = settings.value.apiKey.isNotBlank()))
     val state = _state.asStateFlow()
 
+    /** Resumes of the screen so far. The screen forgets its own state while the reader is on top; this survives. */
+    private var resumes = 0
+
     init {
         load()
         viewModelScope.launch {
@@ -71,6 +74,11 @@ class ArchiveDetailViewModel(
                 _state.update { it.copy(loading = false, error = e.userMessage()) }
             }
         }
+    }
+
+    /** Every resume after the first (back from the reader or from the background) re-reads the position; load() did the first. */
+    fun onResumed() {
+        if (resumes++ > 0) refreshProgress()
     }
 
     /** Re-reads the local position (cheap) after returning from the reader. */

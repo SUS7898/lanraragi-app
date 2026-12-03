@@ -18,7 +18,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.dropUnlessResumed
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -49,6 +51,9 @@ fun AppRoot(graph: AppGraph, settings: AppSettings) {
     val navController = rememberNavController()
     val startDestination: Any = remember { if (settings.isServerConfigured) HomeRoute else SetupRoute }
 
+    // Back actions use dropUnlessResumed: a double tap or Esc pressed twice during the transition would pop the screen
+    // below as well, or leave an empty NavHost once the start destination is gone. Opening a reader uses launchSingleTop:
+    // a double tap would stack two readers, and closing the lower one later would save its old page over the newer one.
     NavHost(navController = navController, startDestination = startDestination) {
         composable<SetupRoute> {
             ServerSetupScreen(
@@ -60,7 +65,7 @@ fun AppRoot(graph: AppGraph, settings: AppSettings) {
             HomeScreen(
                 graph = graph,
                 onOpenArchive = { id -> navController.navigate(ArchiveRoute(id)) },
-                onOpenReader = { id, page -> navController.navigate(ReaderRoute(id, page)) },
+                onOpenReader = { id, page -> navController.navigate(ReaderRoute(id, page)) { launchSingleTop = true } },
                 onOpenCategoryOrder = { navController.navigate(CategoryOrderRoute) },
             )
         }
@@ -69,8 +74,8 @@ fun AppRoot(graph: AppGraph, settings: AppSettings) {
             ArchiveDetailScreen(
                 graph = graph,
                 id = route.id,
-                onBack = { navController.popBackStack() },
-                onOpenReader = { page -> navController.navigate(ReaderRoute(route.id, page)) },
+                onBack = dropUnlessResumed { navController.popBackStack() },
+                onOpenReader = { page -> navController.navigate(ReaderRoute(route.id, page)) { launchSingleTop = true } },
                 onOpenArchive = { other -> navController.navigate(ArchiveRoute(other)) },
                 onOpenPages = { navController.navigate(PagesRoute(route.id)) },
                 onSearchTag = { tag ->
@@ -85,8 +90,13 @@ fun AppRoot(graph: AppGraph, settings: AppSettings) {
                 graph = graph,
                 arcId = route.id,
                 startPage = route.page,
-                onBack = { navController.popBackStack() },
-                onOpenNext = { nextId -> navController.navigate(ReaderRoute(nextId)) { popUpTo<ReaderRoute> { inclusive = true } } },
+                onBack = dropUnlessResumed { navController.popBackStack() },
+                onOpenNext = { nextId ->
+                    // Not from a reader that is already fading out: popUpTo finds nothing then, and a book opens by itself.
+                    if (entry.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                        navController.navigate(ReaderRoute(nextId)) { popUpTo<ReaderRoute> { inclusive = true } }
+                    }
+                },
             )
         }
         composable<PagesRoute> { entry ->
@@ -94,12 +104,12 @@ fun AppRoot(graph: AppGraph, settings: AppSettings) {
             PageOverviewScreen(
                 graph = graph,
                 id = route.id,
-                onBack = { navController.popBackStack() },
-                onOpenReader = { page -> navController.navigate(ReaderRoute(route.id, page)) },
+                onBack = dropUnlessResumed { navController.popBackStack() },
+                onOpenReader = { page -> navController.navigate(ReaderRoute(route.id, page)) { launchSingleTop = true } },
             )
         }
         composable<CategoryOrderRoute> {
-            CategoryOrderScreen(graph = graph, onBack = { navController.popBackStack() })
+            CategoryOrderScreen(graph = graph, onBack = dropUnlessResumed { navController.popBackStack() })
         }
     }
 

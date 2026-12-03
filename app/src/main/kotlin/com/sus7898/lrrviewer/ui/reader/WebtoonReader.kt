@@ -1,9 +1,11 @@
 package com.sus7898.lrrviewer.ui.reader
 
 import android.graphics.Bitmap
+import android.view.ViewConfiguration
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.horizontalScroll
@@ -57,7 +59,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.core.view.ViewConfigurationCompat
 import coil3.compose.SubcomposeAsyncImage
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import com.sus7898.lrrviewer.data.PageImageStore
 import com.sus7898.lrrviewer.data.PageSize
@@ -87,7 +91,10 @@ fun WebtoonReader(
     initialPage: Int,
     jumpEvents: SharedFlow<Int>,
     scrollEvents: SharedFlow<Float>,
+    wheelEvents: SharedFlow<Float>,
     onNeedSize: (Int) -> Unit,
+    sizeFailures: Set<Int>,
+    onRetrySize: (Int) -> Unit,
     onPageChanged: (Int) -> Unit,
     onTap: (TapZone) -> Unit,
     onLongPress: (Int) -> Unit = {},
@@ -112,14 +119,20 @@ fun WebtoonReader(
             .collect { index -> items.getOrNull(index)?.let { onPageChanged(it.page) } }
     }
     LaunchedEffect(jumpEvents, items) {
-        jumpEvents.collect { p -> items.firstIndexOfPage(p)?.let { listState.scrollToItem(it) } }
+        jumpEvents.collect { p -> items.firstIndexOfPage(p)?.let { scrollIgnoringInterruption { listState.scrollToItem(it) } } }
     }
     // Taps on the top/bottom zones and page keys scroll by a fraction of the viewport, not by whole (tall) items.
     LaunchedEffect(scrollEvents) {
         scrollEvents.collect { fraction ->
             val viewport = listState.layoutInfo.viewportSize.height
-            if (viewport > 0) listState.animateScrollBy(viewport * fraction)
+            if (viewport > 0) scrollIgnoringInterruption { listState.animateScrollBy(viewport * fraction) }
         }
+    }
+    // The wheel moves without animation: a touchpad sends many small steps, and the platform's step size feels native.
+    val context = LocalContext.current
+    val wheelStepPx = remember { ViewConfigurationCompat.getScaledVerticalScrollFactor(ViewConfiguration.get(context), context) }
+    LaunchedEffect(wheelEvents) {
+        wheelEvents.collect { notches -> scrollIgnoringInterruption { listState.scrollBy(notches * wheelStepPx) } }
     }
     // Read sizes for the rows on screen and the next two, so tall pages are tiled before they are reached.
     LaunchedEffect(listState, items) {
@@ -213,7 +226,7 @@ fun WebtoonReader(
                 itemsIndexed(items, key = { _, it -> it.key }) { index, item ->
                     Box(if (gapDp > 0 && items.isPageEnd(index)) Modifier.padding(bottom = gapDp.dp) else Modifier) {
                         when (item) {
-                            is WebtoonItem.Pending -> PendingPage()
+                            is WebtoonItem.Pending -> PendingPage(failed = item.page in sizeFailures, onRetry = { onRetrySize(item.page) })
                             is WebtoonItem.Whole -> WholePage(url = pages[item.page], aspect = item.aspect)
                             is WebtoonItem.Tile -> TileBand(store = store, url = pages[item.page], tile = item)
                         }
@@ -224,10 +237,11 @@ fun WebtoonReader(
     }
 }
 
+/** A row whose page size is not known yet. [failed]: the file could not be read, which only a new download can fix. */
 @Composable
-private fun PendingPage() {
+private fun PendingPage(failed: Boolean, onRetry: () -> Unit) {
     Box(Modifier.fillMaxWidth().aspectRatio(PENDING_ASPECT), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(color = Color.White)
+        if (failed) LoadError(onRetry = onRetry) else CircularProgressIndicator(color = Color.White)
     }
 }
 
@@ -237,7 +251,10 @@ private fun WholePage(url: String, aspect: Float) {
     val context = LocalContext.current
     var retry by remember(url) { mutableIntStateOf(0) }
     val request = remember(url, retry) {
-        ImageRequest.Builder(context).data(url).memoryCacheKeyExtra("retry", retry.toString()).build()
+        ImageRequest.Builder(context).data(url).memoryCacheKeyExtra("retry", retry.toString())
+            // A retry downloads again instead of reading a broken file back from the disk cache.
+            .apply { if (retry > 0) diskCachePolicy(CachePolicy.WRITE_ONLY) }
+            .build()
     }
     SubcomposeAsyncImage(
         model = request,
@@ -279,7 +296,7 @@ private fun TileBand(store: PageImageStore, url: String, tile: WebtoonItem.Tile)
             TileState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 if (tile.index == 0) CircularProgressIndicator(color = Color.White)
             }
-            TileState.Failed -> LoadError(onRetry = { retry++ })
+            TileState.Failed -> LoadError(onRetry = { store.evict(url); retry++ })
         }
     }
 }

@@ -37,6 +37,8 @@ val date = 1000 * (getNSTag(arc.tags, "date_added")?.first()?.toLong() ?: 0)
   `zoomable-image-coil3`(대형 이미지 서브샘플링/핀치 줌). Coil 3는 기본적으로 HTTP 캐시 헤더를 무시하므로
   별도 설정 없이 LRR 페이지가 디스크 캐시(기본 512MB)에 남는다. Coil 2는 유지보수 모드라 초기에 이전함(결정).
 - 미리 받기: 다음 N장(기본 3)을 `DiskOnlyDecoder`(디코딩 안 함)로 enqueue → 비트맵 메모리 낭비 없이 디스크 캐시만 채움.
+- **같은 URL은 한 번에 하나**: `SingleFlightInterceptor`가 Coil 요청을 URL별로 줄 세운다. 표시·프리페치·치수 요청이 겹쳐도 다운로드는 한 번이고, 뒤 요청은 디스크 캐시 적중으로 끝난다.
+  이게 없으면 늦은 응답이 끝난 캐시 항목을 다시 쓰기로 열어 telephoto가 스냅샷을 못 얻는다(TROUBLESHOOTING §I-2).
 - 내비게이션: Navigation Compose **타입 안전 라우트**(`@Serializable` `SetupRoute`/`HomeRoute`/`ArchiveRoute(id)`/
   `ReaderRoute(id, page)`, `ui/AppRoot.kt`). 문자열 라우트 금지.
 - 리더 구성: `ReaderScreen`(호스트·크롬·시스템 UI·키) / `PagedReader`(LTR·RTL·세로, telephoto) /
@@ -52,9 +54,11 @@ val date = 1000 * (getNSTag(arc.tags, "date_added")?.first()?.toLong() ?: 0)
 - **카테고리 순서**: 서버에는 순서 개념이 없어(pinned만) 로컬 Room `category_order(serverId, categoryId, position)`에 저장.
   표시 정렬 `CategorySort` = 이름순(기본, 📌 먼저, 자연수 정렬 `NaturalOrder`) / 서버 순서 / 수동. 드래그 편집은 `sh.calvin.reorderable`.
 - **탭 존은 화면이 아니라 표시된 이미지 기준**(`zoneOf(contentBounds)`): telephoto `transformedContentBounds`를 뷰포트에 클램프해
-  좌우 30%/가운데 40%로 나누고, 이미지 밖 여백은 가까운 가장자리로 친다. 웹툰 모드의 탭/키는 항목 점프가 아니라 뷰포트 90% 스크롤.
+  좌우 30%/가운데 40%로 나누고, 이미지 밖 여백은 가까운 가장자리로 친다. 양면은 `spreadBounds`로 펼침 전체를 범위로 삼아 제본선이 가운데 존이다. 웹툰 모드의 탭/키는 항목 점프가 아니라 뷰포트 90% 스크롤.
 - **뒤로 가기 계층**: 리더/상세 → pop, 기록/설정 탭 → 서재 탭, 서재에 검색·필터가 있으면 → 초기화, 그 다음에야 앱 종료(`BackHandler`).
+  화면의 뒤로 가기 버튼·Esc는 `dropUnlessResumed`로 감싸 전환 중 두 번째 입력을 버린다. `enableOnBackInvokedCallback`은 `false`로 고정: 켜면 API 33+에서 BACK의 입력원을 알 수 없어 One UI의 "마우스 보조 버튼 = 뒤로"를 구분하지 못한다(예측형 뒤로 가기 애니메이션 포기, 결정).
 - **크래시 로그**: `CrashLog`가 `files/crash/last-crash.txt`에 마지막 미처리 예외를 남기고 설정 → 정보에서 보기/공유/삭제. 외부 전송 없음.
+  API 30+는 다음 실행 때 `ApplicationExitInfo`에서 네이티브 크래시·ANR·화면에 떠 있을 때의 강제 종료도 같은 파일에 남긴다.
 - **페이지 치수 캐시(S-1)**: Room `page_info(serverId, arcid, pageIndex, width, height)` ← `PageInfoRepository` ← `PageImageStore.bounds()`
   (`inJustDecodeBounds`). `PageImageStore`는 모든 페이지 파일을 **Coil 디스크 캐시**(키 = 페이지 URL)에서 꺼내 쓰므로 치수 읽기·타일
   디코딩이 이미지를 두 번 내려받지 않는다. 치수는 필요한 페이지만(보이는 행 + 다음 2행, 시작 페이지) 게으르게 읽는다 — 전체를
@@ -106,8 +110,10 @@ val date = 1000 * (getNSTag(arc.tags, "date_added")?.first()?.toLong() ?: 0)
 - **키보드·리모컨·터치패드(Rii i4 등, v0.1.7)**: `MainActivity.dispatchKeyEvent`에서 가로챈다(Compose 포커스 이동이 방향키/Enter를 먼저 먹기 때문).
   매핑은 `ReaderKeyEvents.map()`(순수 함수·테스트): 방향키/PgUp·Dn/Space/Enter/미디어 이전·다음 = 넘김(Shift+Space·Backspace = 이전),
   Home/End, M·메뉴 키 = 메뉴, G = 페이지 목록, W = 연속 보기, A·재생/일시정지 = 웹툰 자동 스크롤, Esc = 나가기. 방향키만 길게 누르면 반복.
-  마우스: 오른쪽 클릭 = 메뉴, 휠·두 손가락 스크롤 = 넘김 모드에선 페이지 넘김(280ms에 1장), 가로 연속에선 0.3화면 이동, 웹툰은 리스트 기본 스크롤.
-  (리더 루트 `pointerInput`, `PointerEventPass.Initial`에서 소비해 telephoto/pager가 같은 이벤트를 다시 처리하지 않게 함.)
+  마우스: 오른쪽 클릭 = 메뉴(리더 루트 `pointerInput`, `PointerEventPass.Initial`에서 소비. One UI가 BACK으로 보내면 `map`이 메뉴로 바꿈).
+  휠·두 손가락 스크롤 = `MainActivity.dispatchGenericMotionEvent` → `ReaderKeyEvents.onWheel`: 넘김 모드 280ms에 1장, 웹툰·가로 연속은 플랫폼 배율로 애니메이션 없이 이동. `ACTION_SCROLL`이 리더의 Compose까지 오지 않아 키와 같은 경로로 처리한다(TROUBLESHOOTING §I-6). 가로 축은 우→좌 모드에서 부호를 뒤집는다.
+  리더가 열려 있는 동안 `decorView.descendantFocusability = FOCUS_BLOCK_DESCENDANTS`: 터치 모드에서 첫 탐색 키가 소비되는 것을 막는다(§I-7). 닫히는 중인 리더(lifecycle STARTED 미만)는 키·휠을 받지 않는다(§I-10).
+- **큰 페이지**: 아는 페이지 중 2000만 화소 이상이 있으면 넘김 모드가 양옆 슬롯을 미리 구성하지 않는다(프로그레시브 JPEG 디코더 하나가 100MB 이상, §I-5).
 - **넘김 모드 이동은 슬롯 단위**: 탭·키·휠은 `stepEvents(±1)`로 페이저 슬롯을 움직이고, 경계를 넘으면 `onPastEdge`. 페이지 번호 점프(슬라이더·목차·격자)만 `jumpEvents`.
 - **리더 세션**: 창 상태(밝기·화면 켜짐·컷아웃·회전)와 키 활성은 ref-count된 세션이 소유, 마지막 리더가 나갈 때만 복구. 키는 최신 세션만 처리.
 - **동기화 삭제 전파**: Room v4 `history_tombstone` + 파일 `deletedProgress`(90일). 검색 기록은 합집합 대신 `searchesChangedAt` 최신 승리.
@@ -193,8 +199,9 @@ v0.1.5: 동기화 파일·백업 · 카드 빠른 메뉴 · 리더 마지막 페
 클라우드 세션에서 로컬 빌드가 안 되므로 "확실히 존재하고 서로 호환되는" 조합을 고정했다.
 AGP 8.10.1(Gradle ≥ 8.11.1 요구) + Gradle 8.14.3 + Kotlin 2.1.21(Compose 컴파일러 플러그인 동일 버전)
 + KSP **2.1.21-2.0.1**(Kotlin 버전과 접두사가 정확히 일치해야 함) + Room 2.7.1(KSP2 지원).
-Coil **3.2.0**: telephoto 0.16.0의 `zoomable-image-coil3` POM이 coil-compose 3.2.0 · Kotlin 2.1.21 · Compose 1.8.0에
+Coil **3.2.0**: telephoto의 `zoomable-image-coil3` POM이 coil-compose 3.2.0 · Kotlin 2.1.21 · Compose 1.8.0에
 의존함을 Maven Central에서 확인하고 맞춤. 올릴 때는 반드시 CI 통과를 확인하고 `docs/TROUBLESHOOTING.md`에 결과를 남긴다.
+telephoto **0.19.0**(v0.1.9에서 0.16.0 → 0.19.0): 디스크 캐시 항목이 없을 때 앱을 죽이지 않고 서브샘플링 없는 이미지로 대체한다(#106, TROUBLESHOOTING §I-2). Coil·Compose·Kotlin 요구 버전은 같다.
 
 ## 10. 보류/미구현 (아이디어)
 - 오프라인 다운로드(아카이브 통째 저장) — 요구사항이 스트리밍이라 제외. 캐시가 대체.

@@ -4,6 +4,7 @@ import android.app.Application
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
+import kotlinx.coroutines.launch
 
 class App : Application(), SingletonImageLoader.Factory {
 
@@ -14,6 +15,7 @@ class App : Application(), SingletonImageLoader.Factory {
         super.onCreate()
         CrashLog.install(this)
         graph = AppGraph(this)
+        graph.scope.launch { runCatching { CrashLog.recordAbnormalExit(this@App) } }
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader = graph.imageLoader

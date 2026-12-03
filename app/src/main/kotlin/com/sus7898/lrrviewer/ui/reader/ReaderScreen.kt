@@ -1,6 +1,7 @@
 package com.sus7898.lrrviewer.ui.reader
 
 import android.content.pm.ActivityInfo
+import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -48,6 +49,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
@@ -106,6 +109,8 @@ fun ReaderScreen(graph: AppGraph, arcId: String, startPage: Int, onBack: () -> U
     val scrollEvents = remember { MutableSharedFlow<Float>(extraBufferCapacity = 8) }
     /** Paged modes: move one pager slot (±1). With two-page spreads a slot holds two pages, so "page + 1" is not enough. */
     val stepEvents = remember { MutableSharedFlow<Int>(extraBufferCapacity = 8) }
+    /** Continuous modes: mouse wheel in notches, positive = forward. */
+    val wheelScroll = remember { MutableSharedFlow<Float>(extraBufferCapacity = 32) }
 
     // --- system UI -----------------------------------------------------------------------
     LaunchedEffect(chromeVisible) {
@@ -120,12 +125,20 @@ fun ReaderScreen(graph: AppGraph, arcId: String, startPage: Int, onBack: () -> U
     DisposableEffect(Unit) {
         sessionId = ReaderKeyEvents.enterReader()
         val window = activity?.window
+        // In touch mode Android spends the next arrow/Space/Enter/Page key on giving a view focus, and that key never reaches
+        // dispatchKeyEvent. Any touch or mouse click re-enters touch mode, so one key after each would be lost. With nothing
+        // able to take focus in the window the key goes through; the reader handles keys in the Activity and needs no view focus.
+        (window?.decorView as? ViewGroup)?.run {
+            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            clearFocus()
+        }
         // Draw into the display cutout (punch-hole) area while reading instead of leaving a black band.
         window?.attributes = window?.attributes?.apply {
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
         onDispose {
             if (ReaderKeyEvents.exitReader()) {
+                (window?.decorView as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
                 window?.let { w ->
                     WindowCompat.getInsetsController(w, view).show(WindowInsetsCompat.Type.systemBars())
                     w.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -189,9 +202,13 @@ fun ReaderScreen(graph: AppGraph, arcId: String, startPage: Int, onBack: () -> U
         if (forward && next != null) onOpenNext(next.arcid) else chromeVisible = true
     }
 
+    /** False during the fade-out of a closed reader: its collectors still run, but a key or the wheel must not turn its pages. */
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    fun takesInput() = sessionId == ReaderKeyEvents.currentSession && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+
     LaunchedEffect(Unit) {
         ReaderKeyEvents.events.collect { key ->
-            if (sessionId != ReaderKeyEvents.currentSession) return@collect
+            if (!takesInput()) return@collect
             val s = vm.state.value
             val mode = s.readingModeOverride ?: graph.settingsState.value.readingMode
             when (key) {
@@ -207,6 +224,27 @@ fun ReaderScreen(graph: AppGraph, arcId: String, startPage: Int, onBack: () -> U
                     if (autoScrolling) chromeVisible = false
                 }
                 ReaderKey.EXIT -> onBack()
+            }
+        }
+    }
+
+    // Wheel / two-finger scroll: pages in the page-flip modes, a direct scroll in the continuous ones.
+    LaunchedEffect(Unit) {
+        var lastWheelAt = 0L
+        ReaderKeyEvents.wheelEvents.collect { wheel ->
+            if (!takesInput()) return@collect
+            val mode = vm.state.value.readingModeOverride ?: graph.settingsState.value.readingMode
+            // A sideways scroll follows the hand: to the right is towards the previous page in right-to-left modes.
+            val forward = if (wheel.horizontal && mode.isRightToLeft) -wheel.notches else wheel.notches
+            when {
+                mode == ReadingMode.WEBTOON -> if (!wheel.horizontal) wheelScroll.tryEmit(forward)
+                mode.isHorizontalContinuous -> wheelScroll.tryEmit(forward)
+                else -> {
+                    val now = System.currentTimeMillis()
+                    // A touchpad sends a burst of small deltas: one page per gesture.
+                    if (now - lastWheelAt > 280) navigate(forward = forward > 0)
+                    lastWheelAt = now
+                }
             }
         }
     }
@@ -237,30 +275,14 @@ fun ReaderScreen(graph: AppGraph, arcId: String, startPage: Int, onBack: () -> U
         Modifier
             .fillMaxSize()
             .background(background)
-            // Mouse / touchpad (Rii mini keyboard, DeX): right click toggles the menus; the wheel or a two-finger
-            // scroll turns pages in the page-flip modes and pans the horizontal strip. Webtoon lists scroll natively.
+            // Mouse / touchpad (Rii mini keyboard, DeX): right click toggles the menus. The wheel comes through MainActivity.
             .pointerInput(Unit) {
-                var lastWheelAt = 0L
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
                             chromeVisible = !chromeVisible
                             event.changes.forEach { it.consume() }
-                        } else if (event.type == PointerEventType.Scroll) {
-                            val mode = vm.state.value.readingModeOverride ?: graph.settingsState.value.readingMode
-                            val delta = event.changes.firstOrNull()?.scrollDelta ?: continue
-                            val dy = if (delta.y != 0f) delta.y else delta.x
-                            if (dy == 0f || mode == ReadingMode.WEBTOON) continue
-                            event.changes.forEach { it.consume() }
-                            if (mode.isHorizontalContinuous) {
-                                scrollEvents.tryEmit(if (dy > 0) 0.3f else -0.3f)
-                            } else {
-                                val now = System.currentTimeMillis()
-                                // A touchpad sends a burst of small deltas: one page per gesture.
-                                if (now - lastWheelAt > 280) navigate(forward = dy > 0)
-                                lastWheelAt = now
-                            }
                         }
                     }
                 }
@@ -281,6 +303,7 @@ fun ReaderScreen(graph: AppGraph, arcId: String, startPage: Int, onBack: () -> U
                     gapDp = settings.webtoonGapDp,
                     jumpEvents = jumpEvents,
                     scrollEvents = scrollEvents,
+                    wheelEvents = wheelScroll,
                     onNeedSize = vm::ensureSize,
                     onPageChanged = vm::onPageChanged,
                     onTap = ::onZoneTap,
@@ -293,7 +316,10 @@ fun ReaderScreen(graph: AppGraph, arcId: String, startPage: Int, onBack: () -> U
                     initialPage = state.currentPage,
                     jumpEvents = jumpEvents,
                     scrollEvents = scrollEvents,
+                    wheelEvents = wheelScroll,
                     onNeedSize = vm::ensureSize,
+                    sizeFailures = state.sizeFailures,
+                    onRetrySize = vm::retrySize,
                     onPageChanged = vm::onPageChanged,
                     onTap = ::onZoneTap,
                     onLongPress = { pageMenu = it },

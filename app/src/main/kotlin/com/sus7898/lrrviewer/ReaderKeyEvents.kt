@@ -7,6 +7,9 @@ import java.util.concurrent.atomic.AtomicInteger
 /** Reader actions reachable from a hardware keyboard / remote (e.g. Rii i4 mini keyboard), DeX or volume keys. */
 enum class ReaderKey { PREVIOUS, NEXT, FIRST, LAST, TOGGLE_MENU, PAGE_GRID, TOGGLE_CONTINUOUS, PLAY_PAUSE, EXIT }
 
+/** Scroll in notches. Positive = down for the vertical axis, right for the horizontal one. */
+data class ReaderWheel(val notches: Float, val horizontal: Boolean)
+
 /**
  * Routes hardware keys from the Activity to the reader while it is on screen. Volume keys only when enabled in
  * the settings; everything else always (a physical keyboard never sends them by accident).
@@ -17,6 +20,9 @@ object ReaderKeyEvents {
     @Volatile var volumeKeys: Boolean = false
 
     val events = MutableSharedFlow<ReaderKey>(extraBufferCapacity = 8)
+
+    /** Mouse wheel / two-finger scroll. A touchpad sends bursts of small values. */
+    val wheelEvents = MutableSharedFlow<ReaderWheel>(extraBufferCapacity = 32)
 
     /**
      * Readers currently composed. "Next archive" swaps readers with a cross-fade, so the new reader starts before the
@@ -46,10 +52,17 @@ object ReaderKeyEvents {
         return true
     }
 
+    /** @return true when the event was consumed (reader active). */
+    fun onWheel(notches: Float, horizontal: Boolean): Boolean {
+        if (!active || notches == 0f) return false
+        wheelEvents.tryEmit(ReaderWheel(notches, horizontal))
+        return true
+    }
+
     /** @return true when the event was consumed (reader active and a mapped key). */
-    fun onKey(keyCode: Int, isDown: Boolean, shift: Boolean = false, repeat: Int = 0): Boolean {
+    fun onKey(keyCode: Int, isDown: Boolean, shift: Boolean = false, repeat: Int = 0, fromMouse: Boolean = false): Boolean {
         if (!active) return false
-        val key = map(keyCode, shift, volumeKeys) ?: return false
+        val key = map(keyCode, shift, volumeKeys, fromMouse) ?: return false
         // Holding an arrow keeps turning pages; one-shot actions fire once per press.
         if (isDown && (repeat == 0 || key == ReaderKey.NEXT || key == ReaderKey.PREVIOUS)) events.tryEmit(key)
         return true
@@ -59,8 +72,12 @@ object ReaderKeyEvents {
      * Key → action. Arrows / Page Up-Down / Space / Enter turn pages (Shift+Space and Shift+Enter go back),
      * Home/End jump, media keys work as a remote, Esc leaves the reader, and letters are shortcuts:
      * M = menu, G = page grid, W = 연속 보기, A or media play/pause = auto-scroll.
+     * BACK from a mouse is the secondary button on One UI (a Rii two-finger click): it opens the menus like a right
+     * click does elsewhere, instead of closing the book. A mouse's own back button looks the same and does this too.
+     * Every other BACK stays a real back.
      */
-    fun map(keyCode: Int, shift: Boolean, volumeKeys: Boolean): ReaderKey? = when (keyCode) {
+    fun map(keyCode: Int, shift: Boolean, volumeKeys: Boolean, fromMouse: Boolean = false): ReaderKey? = when (keyCode) {
+        KeyEvent.KEYCODE_BACK -> if (fromMouse) ReaderKey.TOGGLE_MENU else null
         KeyEvent.KEYCODE_VOLUME_UP -> if (volumeKeys) ReaderKey.PREVIOUS else null
         KeyEvent.KEYCODE_VOLUME_DOWN -> if (volumeKeys) ReaderKey.NEXT else null
         KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_PAGE_UP,

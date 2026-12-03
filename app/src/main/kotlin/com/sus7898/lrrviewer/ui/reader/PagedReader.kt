@@ -25,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -38,6 +39,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import coil3.request.CachePolicy
 import coil3.request.ErrorResult
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
@@ -50,6 +52,9 @@ import me.saket.telephoto.zoomable.ZoomSpec
 import me.saket.telephoto.zoomable.coil3.ZoomableAsyncImage
 import me.saket.telephoto.zoomable.rememberZoomableImageState
 import me.saket.telephoto.zoomable.rememberZoomableState
+
+/** A page this big is decoded for the visible slot only. */
+private const val HEAVY_PAGE_PIXELS = 20_000_000L
 
 /**
  * Page-flip reader for LTR / RTL / vertical modes. One zoomable image per page; in landscape (with the
@@ -82,7 +87,7 @@ fun PagedReader(
         // Spreads are rebuilt when sizes arrive or the orientation changes: stay on the same *page*.
         LaunchedEffect(spreads) {
             val target = spreads.indexOfPage(currentPage)
-            if (pagerState.currentPage != target) pagerState.scrollToPage(target)
+            if (pagerState.currentPage != target) scrollIgnoringInterruption { pagerState.scrollToPage(target) }
             snapshotFlow { pagerState.currentPage }.collect { index ->
                 val spread = spreads.getOrNull(index) ?: return@collect
                 // The final slot reports its last page so the archive counts as finished (end card, history).
@@ -98,24 +103,37 @@ fun PagedReader(
                 }
             }
         }
-        LaunchedEffect(stepEvents, spreads) {
+        // These two collectors deliberately survive a rebuild of the spreads: restarting them would cancel a running page turn
+        // (the pager stays stuck between two slots) and lose a key pressed during the restart.
+        val currentSpreads by rememberUpdatedState(spreads)
+        val currentAnimate by rememberUpdatedState(animatePageTurn)
+        val currentOnPastEdge by rememberUpdatedState(onPastEdge)
+        LaunchedEffect(stepEvents) {
             stepEvents.collect { step ->
                 val target = pagerState.currentPage + step
                 when {
-                    target in spreads.indices ->
-                        if (animatePageTurn) pagerState.animateScrollToPage(target) else pagerState.scrollToPage(target)
-                    else -> onPastEdge(step > 0)
+                    target in currentSpreads.indices -> scrollIgnoringInterruption {
+                        if (currentAnimate) pagerState.animateScrollToPage(target) else pagerState.scrollToPage(target)
+                    }
+                    else -> currentOnPastEdge(step > 0)
                 }
             }
         }
-        LaunchedEffect(jumpEvents, spreads) {
+        LaunchedEffect(jumpEvents, pages.size) {
             jumpEvents.collect { p ->
                 if (p in pages.indices) {
                     currentPage = p
-                    val target = spreads.indexOfPage(p)
+                    val target = currentSpreads.indexOfPage(p)
                     // Neighbouring slot (tap / key) slides like a page turn; longer jumps (slider, TOC) are instant.
-                    if (animatePageTurn && kotlin.math.abs(target - pagerState.currentPage) == 1) pagerState.animateScrollToPage(target)
-                    else pagerState.scrollToPage(target)
+                    scrollIgnoringInterruption {
+                        if (currentAnimate && kotlin.math.abs(target - pagerState.currentPage) == 1) pagerState.animateScrollToPage(target)
+                        else pagerState.scrollToPage(target)
+                    }
+                    // A finger drag can refuse the jump. The page on screen stays current then, or the next rebuild of the
+                    // spreads would jump there after all.
+                    currentSpreads.getOrNull(pagerState.currentPage)?.let { shown ->
+                        if (currentPage !in shown.pages) currentPage = shown.first
+                    }
                 }
             }
         }
@@ -126,6 +144,12 @@ fun PagedReader(
             FitMode.FILL_HEIGHT -> ContentScale.FillHeight
         }
         val vertical = mode == ReadingMode.VERTICAL
+        // Not spreads[it]: both pagers share pagerState. Switching spreads to "세로 넘김" in landscape changes the slot count,
+        // and the leaving pager recalculates its keys once with the new count and its old list (TROUBLESHOOTING I-4).
+        val slotKey: (Int) -> Any = { spreads.getOrNull(it)?.key ?: it }
+        // One decoder of a big progressive JPEG holds over 100 MB natively and two-page mode keeps six pages composed: on 2 GB of
+        // RAM the system killed the app while it was on screen (TROUBLESHOOTING I-5). With big pages only the visible slot stays.
+        val neighbourSlots = if (remember(pageSizes) { pageSizes.values.any { it.pixels >= HEAVY_PAGE_PIXELS } }) 0 else 1
         val slotContent: @Composable (Int) -> Unit = { index ->
             val spread = spreads[index]
             if (!spread.isDouble) {
@@ -151,16 +175,16 @@ fun PagedReader(
             VerticalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize(),
-                beyondViewportPageCount = 1,
-                key = { spreads[it].key },
+                beyondViewportPageCount = neighbourSlots,
+                key = slotKey,
             ) { slotContent(it) }
         } else {
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize(),
-                beyondViewportPageCount = 1,
+                beyondViewportPageCount = neighbourSlots,
                 reverseLayout = mode == ReadingMode.RTL,
-                key = { spreads[it].key },
+                key = slotKey,
             ) { slotContent(it) }
         }
     }
@@ -179,7 +203,8 @@ private fun SpreadSlot(urls: List<String>, contentScale: ContentScale, onTap: (T
                     alignment = if (slot == 0) Alignment.CenterEnd else Alignment.CenterStart,
                     onTap = { offset, size, bounds ->
                         val dx = slot * size.width.toFloat()
-                        onTap(zoneOf(offset + Offset(dx, 0f), slotSize, vertical = false, contentBounds = bounds.translate(dx, 0f)))
+                        val content = spreadBounds(bounds.translate(dx, 0f), slotSize.width.toFloat())
+                        onTap(zoneOf(offset + Offset(dx, 0f), slotSize, vertical = false, contentBounds = content))
                     },
                     onLongPress = { onLongPress(slot) },
                 )
@@ -189,6 +214,7 @@ private fun SpreadSlot(urls: List<String>, contentScale: ContentScale, onTap: (T
 }
 
 /** [onTap] receives the tap position, the viewport size and the displayed image bounds (viewport coordinates). */
+@Suppress("DEPRECATION") // transformedContentBounds: its replacement coordinateSystem is still experimental in telephoto 0.19
 @Composable
 private fun ReaderPage(
     url: String,
@@ -206,6 +232,8 @@ private fun ReaderPage(
         ImageRequest.Builder(context)
             .data(url)
             .memoryCacheKeyExtra("retry", retry.toString())
+            // A retry downloads again instead of reading a broken file back from the disk cache.
+            .apply { if (retry > 0) diskCachePolicy(CachePolicy.WRITE_ONLY) }
             .listener(object : ImageRequest.Listener {
                 override fun onError(request: ImageRequest, result: ErrorResult) {
                     error = result.throwable.message ?: "이미지를 불러오지 못했습니다"

@@ -73,8 +73,19 @@ class SettingsRepository(private val context: Context, private val secure: Secur
     /**
      * Atomically read-modify-write the settings. When the synced subset ([SyncedSettings]) changes,
      * [AppSettings.settingsChangedAt] is bumped so the sync merge knows which side is newer.
+     *
+     * A full disk makes DataStore throw, and the callers (mostly composition effects) do not handle that: it would end the
+     * process. The change is lost and the screen keeps showing the old value.
      */
     suspend fun edit(transform: (AppSettings) -> AppSettings) {
+        try {
+            write(transform)
+        } catch (e: IOException) {
+            return
+        }
+    }
+
+    private suspend fun write(transform: (AppSettings) -> AppSettings) {
         context.settingsStore.edit { prefs ->
             val before = prefs.toSettings()
             var after = transform(before)

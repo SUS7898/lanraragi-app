@@ -22,7 +22,8 @@ GitHub Releases 기반 자체 업데이트, CI에서 서명·보안 스캔.
 - 리더의 창 상태(밝기·화면 켜짐·컷아웃·회전·키 활성)는 세션 효과 한 곳에서 ref-count로 복구한다(`ReaderKeyEvents.enterReader/exitReader`). 설정별 효과에 onDispose 복구를 다시 넣지 말 것.
 - `pointerInput(Unit)` 안에서 쓰는 콜백·목록은 `rememberUpdatedState`로 최신 값을 읽는다. 코루틴의 `catch (e: Exception)`은 `CancellationException`을 먼저 다시 던진다.
 - 클래스 속성은 전부 `init` 블록보다 위에 선언한다. `viewModelScope`는 `Main.immediate`라 `init`의 `launch`가 그 자리에서 실행되고, 아래쪽 속성은 아직 null이다(§I-1). ViewModel을 추가하면 생성자를 실제로 돌리는 테스트도 함께 둔다.
-- 릴리스 태그 전에 R8이 적용된 APK를 에뮬레이터에 설치해 리더를 실제로 열어 본다. CI는 컴파일·단위 테스트·린트까지만 검증한다(v0.1.7이 이 때문에 리더를 열면 죽는 채로 나갔다, §I-1. 에뮬레이터 함정은 §F-7).
+- 릴리스 태그 전에 R8이 적용된 APK로 `scripts/smoke`(README 참조)를 돌린다. CI는 컴파일·단위 테스트·린트까지만 검증한다(v0.1.7이 이 때문에 리더를 열면 죽는 채로 나갔다, §I-1. 에뮬레이터 함정은 §F-7). 에뮬레이터와 Gradle을 동시에 돌리지 않는다(메모리).
+- 리더의 키·휠은 `MainActivity`에서 받아 `ReaderKeyEvents`로 보낸다. Compose 포인터 입력의 Scroll 이벤트나 뷰 포커스에 기대지 말 것(§I-6, §I-7). 긴 수명의 `collect` 안에서 스크롤하면 `scrollIgnoringInterruption`으로 감싼다(§I-9).
 - 한국어가 바로 뒤에 오는 문자열 템플릿은 `"${n}점"`처럼 중괄호 필수 (`"$n점"`은 식별자 `n점`으로 해석됨).
 - 새 화면은 `ui/AppRoot.kt`에 `@Serializable` 라우트로 추가한다(문자열 라우트 금지). 로컬 저장은 Room 엔티티에 `serverId` 컬럼 필수.
 - Room 엔티티를 바꾸면 version 증가 + Migration/AutoMigration, 로컬 빌드로 `app/schemas/` 갱신 후 커밋.
@@ -61,6 +62,7 @@ app/src/main/kotlin/com/sus7898/lrrviewer/
   data/sync/SyncModel.kt, SyncManager.kt  기기 간 동기화 파일(SAF) — 스냅샷·병합 규칙(SyncMerge, 순수 함수)·백업. 설정 화면 SyncSection
   data/PageExport.kt                 페이지 공유(FileProvider cache/share/)·저장(MediaStore)
   data/PageImageStore.kt             페이지 파일 = Coil 디스크 캐시: 프리페치(DiskOnlyDecoder)·치수(inJustDecodeBounds)·영역 디코딩(타일 LRU)
+  data/SingleFlightInterceptor.kt    같은 URL의 Coil 요청을 한 번에 하나씩(중복 다운로드·telephoto 캐시 경합 방지)
   data/PageInfoRepository.kt         페이지 치수 캐시 (Room page_info) — 웹툰 타일링·모드 제안·(향후) 양면 보기의 기반
   data/api/LrrApi.kt           LANraragi API 클라이언트 (OkHttp + kotlinx.serialization)
   data/api/Models.kt           Archive/ServerInfo/… (관대한 파싱)
@@ -73,6 +75,7 @@ app/src/main/kotlin/com/sus7898/lrrviewer/
   ui/home/, ui/library/, ui/history/, ui/detail/, ui/settings/ (CategoryOrderScreen = 드래그 순서 편집, sh.calvin.reorderable)
   ui/reader/ReaderScreen.kt    호스트(크롬·시스템 UI·키·밝기·다음 작품 카드) / PagedReader.kt(+SpreadLayout.kt 양면 묶음) / WebtoonReader.kt(+WebtoonLayout.kt 행·타일 계산, 레이아웃 줌) / HorizontalStripReader.kt(가로 연속) / PageThumbnails.kt(썸네일 소스·격자, detail/PageOverviewScreen과 공유) / ReaderGestures.kt / ReaderFilter.kt(색 필터 ColorMatrix 레이어) / ReaderViewModel.kt(Deps, readerQueue → nextArchive)
 app/src/test/…                 JVM 단위 테스트(MockWebServer 포함)
+scripts/smoke/                 릴리스 전 런타임 점검: 모의 LANraragi 서버 + adb 구동(키·휠·가상 Rii·회전·깨진 페이지·경합), README 참조
 .github/workflows/ci.yml       테스트·린트·디버그 APK
 .github/workflows/release.yml  태그 → 서명 릴리스 APK + 체크섬 + Trivy 게이트
 .github/workflows/security.yml CodeQL·Trivy·gitleaks·Android Lint·mobsfscan·Dependency Review
@@ -80,5 +83,5 @@ app/src/test/…                 JVM 단위 테스트(MockWebServer 포함)
 
 ## 버전 핀 (의도적으로 고정 — 함부로 올리지 말 것, 올리면 CI로 검증)
 AGP 8.10.1 · Kotlin 2.1.21 · KSP 2.1.21-2.0.1 · Gradle 8.14.3 · Compose BOM 2025.06.01 · Coil **3.2.0** ·
-telephoto 0.16.0 (zoomable-image-**coil3**) · Room 2.7.1 · OkHttp 4.12.0 · kotlinx.serialization 1.8.1
+telephoto 0.19.0 (zoomable-image-**coil3**) · Room 2.7.1 · OkHttp 4.12.0 · kotlinx.serialization 1.8.1
 compileSdk/targetSdk 35, minSdk 28 (signingInfo·longVersionCode가 API 28). 자세한 이유는 `docs/DESIGN.md` §버전.

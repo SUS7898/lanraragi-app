@@ -16,6 +16,7 @@ import com.sus7898.lrrviewer.data.api.LrrApi
 import com.sus7898.lrrviewer.data.api.LrrException
 import com.sus7898.lrrviewer.data.api.TocEntry
 import com.sus7898.lrrviewer.data.api.userMessage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -61,6 +62,8 @@ class ReaderViewModel(
         val readingModeOverride: ReadingMode? = null,
         /** Pixel sizes of the pages read so far (webtoon layout/tiling, mode suggestion). */
         val pageSizes: Map<Int, PageSize> = emptyMap(),
+        /** Pages whose file could not be read for its size; a webtoon row waits for the size and offers a retry. */
+        val sizeFailures: Set<Int> = emptySet(),
         /** Metadata of the archive that follows in the queue, loaded when the last pages come into view. */
         val nextArchive: Archive? = null,
         /** Rating of this archive (`rating:N` tag); shown on the last page. */
@@ -85,6 +88,7 @@ class ReaderViewModel(
     private val prefetched = HashSet<Int>()
     private val sizeRequests = HashSet<Int>()
     private var nextLoaded = false
+    private var localWriteFailed = false
     private val thumbnails = PageThumbnailSource(deps.api, deps.store, arcId)
 
     /** Override in use before switching to a continuous mode, so the toggle can go back to it. */
@@ -100,7 +104,7 @@ class ReaderViewModel(
             _state.update { it.copy(loading = true, extracting = false, error = null) }
             try {
                 val metaDeferred = async { runCatching { deps.api.metadata(arcId) }.getOrNull() }
-                val savedDeferred = async { deps.progress.get(arcId) }
+                val savedDeferred = async { runCatching { deps.progress.get(arcId) }.getOrNull() }
                 val sizesDeferred = async { runCatching { deps.pageInfo.cached(arcId) }.getOrDefault(emptyMap()) }
                 var files = deps.api.files(arcId, force)
                 archive = metaDeferred.await()
@@ -127,6 +131,7 @@ class ReaderViewModel(
                         readingModeOverride = saved?.readingModeOverride,
                         rating = archive?.rating,
                         pageSizes = sizesDeferred.await().filterKeys { k -> k in pages.indices },
+                        sizeFailures = emptySet(),
                     )
                 }
                 if (serverTracksProgress == null) {
@@ -170,7 +175,7 @@ class ReaderViewModel(
         _state.update { it.copy(readingModeOverride = mode) }
         viewModelScope.launch {
             persistProgress(_state.value.currentPage) // make sure the row exists
-            deps.progress.setReadingModeOverride(arcId, mode)
+            writeLocally { deps.progress.setReadingModeOverride(arcId, mode) }
         }
     }
 
@@ -190,7 +195,7 @@ class ReaderViewModel(
     private suspend fun persistProgress(index: Int) {
         val s = _state.value
         if (s.pages.isEmpty()) return
-        deps.progress.record(arcId, s.title, index, s.pageCount)
+        writeLocally { deps.progress.record(arcId, s.title, index, s.pageCount) }
         val settings = deps.settings.value
         if (settings.clearNewOnRead && archive?.isnew == true && !clearedNew) {
             clearedNew = true
@@ -198,6 +203,20 @@ class ReaderViewModel(
         }
         if (settings.syncProgress && serverTracksProgress == true) {
             runCatching { deps.api.updateProgress(arcId, index + 1) }
+        }
+    }
+
+    /** A full disk or a damaged database must not close the book: an uncaught SQLiteException here would end the process. */
+    private suspend fun writeLocally(write: suspend () -> Unit) {
+        try {
+            write()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!localWriteFailed) {
+                localWriteFailed = true
+                _state.update { it.copy(message = "기기에 읽은 위치를 저장하지 못했습니다. 저장 공간을 확인하세요.") }
+            }
         }
     }
 
@@ -219,9 +238,21 @@ class ReaderViewModel(
         if (index !in pages.indices || index in _state.value.pageSizes || !sizeRequests.add(index)) return
         viewModelScope.launch {
             val size = runCatching { deps.pageInfo.size(arcId, index, pages[index]) }.getOrNull()
-            if (size != null) _state.update { it.copy(pageSizes = it.pageSizes + (index to size)) }
-            else sizeRequests.remove(index) // allow a retry later (network error)
+            if (size != null) {
+                _state.update { it.copy(pageSizes = it.pageSizes + (index to size), sizeFailures = it.sizeFailures - index) }
+            } else {
+                sizeRequests.remove(index) // allow a retry later (network error)
+                _state.update { it.copy(sizeFailures = it.sizeFailures + index) }
+            }
         }
+    }
+
+    /** The disk cache keeps a broken download (an error page answered with 200), so reading the size again needs a new one. */
+    fun retrySize(index: Int) {
+        val url = _state.value.pages.getOrNull(index) ?: return
+        deps.store.evict(url)
+        _state.update { it.copy(sizeFailures = it.sizeFailures - index) }
+        ensureSize(index)
     }
 
     /** Within the last three pages: fetch the title/thumbnail of the next archive once so the end card is ready. */

@@ -137,6 +137,26 @@ class ReaderViewModelInitTest {
         assertTrue("uncaught: $uncaught", uncaught.isEmpty())
     }
 
+    @Test
+    fun `a failing local database does not take the reader down`() = runBlocking {
+        val broken = Proxy.newProxyInstance(ReadingProgressDao::class.java.classLoader, arrayOf(ReadingProgressDao::class.java)) { _, method, _ ->
+            if (method.returnType == Flow::class.java) emptyFlow<Any>() else throw IllegalStateException("database or disk is full")
+        } as ReadingProgressDao
+        val vm = ReaderViewModel(
+            ReaderViewModel.Deps(deps.api, ReadingProgressRepository(broken), deps.pageInfo, deps.store, settings, deps.appScope),
+            ID,
+            requestedPage = -1,
+        )
+        val loaded = withTimeout(10_000) { vm.state.first { !it.loading } }
+        assertNull(loaded.error)
+        assertEquals(3, loaded.pageCount)
+
+        vm.setReadingModeOverride(ReadingMode.LTR)
+        assertEquals(ReadingMode.LTR, vm.state.value.readingModeOverride)
+        assertTrue(vm.state.value.message != null)
+        assertTrue("uncaught: $uncaught", uncaught.isEmpty())
+    }
+
     private companion object {
         const val ID = "abc123"
     }

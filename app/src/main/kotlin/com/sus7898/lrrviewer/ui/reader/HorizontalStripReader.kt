@@ -1,7 +1,9 @@
 package com.sus7898.lrrviewer.ui.reader
 
+import android.view.ViewConfiguration
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,7 +46,9 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.core.view.ViewConfigurationCompat
 import coil3.compose.SubcomposeAsyncImage
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import com.sus7898.lrrviewer.data.PageSize
 import kotlinx.coroutines.flow.SharedFlow
@@ -64,6 +68,7 @@ fun HorizontalStripReader(
     gapDp: Int,
     jumpEvents: SharedFlow<Int>,
     scrollEvents: SharedFlow<Float>,
+    wheelEvents: SharedFlow<Float>,
     onNeedSize: (Int) -> Unit,
     onPageChanged: (Int) -> Unit,
     onTap: (TapZone) -> Unit,
@@ -82,14 +87,20 @@ fun HorizontalStripReader(
             .collect { onPageChanged(it) }
     }
     LaunchedEffect(jumpEvents) {
-        jumpEvents.collect { p -> if (p in pages.indices) listState.scrollToItem(p) }
+        jumpEvents.collect { p -> if (p in pages.indices) scrollIgnoringInterruption { listState.scrollToItem(p) } }
     }
     // Taps and page keys move by most of a screen (scroll deltas follow item order, also with reverseLayout).
     LaunchedEffect(scrollEvents) {
         scrollEvents.collect { fraction ->
             val viewport = listState.layoutInfo.viewportSize.width
-            if (viewport > 0) listState.animateScrollBy(viewport * fraction)
+            if (viewport > 0) scrollIgnoringInterruption { listState.animateScrollBy(viewport * fraction) }
         }
+    }
+    // The wheel moves without animation: a touchpad sends many small steps, and animated ones would queue up for seconds.
+    val context = LocalContext.current
+    val wheelStepPx = remember { ViewConfigurationCompat.getScaledHorizontalScrollFactor(ViewConfiguration.get(context), context) }
+    LaunchedEffect(wheelEvents) {
+        wheelEvents.collect { notches -> scrollIgnoringInterruption { listState.scrollBy(notches * wheelStepPx) } }
     }
     LaunchedEffect(listState) {
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.map { it.index } }
@@ -141,7 +152,10 @@ private fun StripPage(url: String) {
     val context = LocalContext.current
     var retry by remember(url) { mutableIntStateOf(0) }
     val request = remember(url, retry) {
-        ImageRequest.Builder(context).data(url).memoryCacheKeyExtra("retry", retry.toString()).build()
+        ImageRequest.Builder(context).data(url).memoryCacheKeyExtra("retry", retry.toString())
+            // A retry downloads again instead of reading a broken file back from the disk cache.
+            .apply { if (retry > 0) diskCachePolicy(CachePolicy.WRITE_ONLY) }
+            .build()
     }
     SubcomposeAsyncImage(
         model = request,

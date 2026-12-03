@@ -3,8 +3,36 @@ package com.sus7898.lrrviewer.ui.reader
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.IntSize
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 enum class TapZone { LEFT, RIGHT, TOP, BOTTOM, CENTER }
+
+/**
+ * For a programmatic scroll inside a long-lived collector. A finger drag has a higher priority and cancels the scroll
+ * (or refuses it) with a CancellationException, which must end that one scroll, not the collector around it: otherwise
+ * taps and keys stop turning pages for the rest of the session.
+ */
+internal suspend inline fun scrollIgnoringInterruption(scroll: () -> Unit) {
+    try {
+        scroll()
+    } catch (e: CancellationException) {
+        currentCoroutineContext().ensureActive()
+    }
+}
+
+/**
+ * The content of a two-page spread as seen from one of its pages: both pages meet at the spine in the middle of the
+ * slot, so the other page is assumed to be this one mirrored. Zones then cover the spread, and the spine is its centre.
+ */
+fun spreadBounds(pageBounds: Rect, slotWidth: Float): Rect =
+    Rect(
+        left = minOf(pageBounds.left, slotWidth - pageBounds.right),
+        top = pageBounds.top,
+        right = maxOf(pageBounds.right, slotWidth - pageBounds.left),
+        bottom = pageBounds.bottom,
+    )
 
 /**
  * Maps a tap position to a navigation zone: outer 30% = previous/next, middle 40% = toggle UI.

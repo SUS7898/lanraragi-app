@@ -25,6 +25,7 @@ import java.io.File
 data class PageSize(val width: Int, val height: Int) {
     /** width / height; a tall webtoon strip is far below 1. */
     val aspect: Float get() = width.toFloat() / height
+    val pixels: Long get() = width.toLong() * height
 }
 
 /**

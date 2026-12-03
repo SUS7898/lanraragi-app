@@ -24,6 +24,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
@@ -57,9 +58,12 @@ fun ArchiveDetailScreen(
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
 
-    // Back from the reader: the label "이어 읽기 (Np)" must show the new position.
-    val resumeTick = com.sus7898.lrrviewer.ui.common.rememberResumeTick()
-    LaunchedEffect(resumeTick) { if (resumeTick > 1) vm.refreshProgress() }
+    // Back from the reader (or the background): the progress row and "이어 읽기 (Np)" must show the new position.
+    // This screen is composed anew after the reader, so only the ViewModel can tell a return from the first visit.
+    LifecycleResumeEffect(vm) {
+        vm.onResumed()
+        onPauseOrDispose { }
+    }
 
     LaunchedEffect(state.message) {
         state.message?.let { snackbar.showSnackbar(it); vm.consumeMessage() }

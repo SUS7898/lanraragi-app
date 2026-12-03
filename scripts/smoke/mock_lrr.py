@@ -1,0 +1,300 @@
+# -*- coding: utf-8 -*-
+"""Mock LANraragi server for reproducing reader problems on an emulator (emulator reaches the host at 10.0.2.2)."""
+import io
+import json
+import os
+import sys
+import random
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+from PIL import Image, ImageDraw
+
+CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mock_cache")
+os.makedirs(CACHE, exist_ok=True)
+LOG = threading.Lock()
+GEN = threading.Lock()
+
+# id -> (title, list of (width, height, format))
+def portrait(n, w, h, fmt="JPEG"):
+    return [(w, h, fmt)] * n
+
+ARCHIVES = {
+    "a" * 39 + "1": ("01 portrait 1400x2000", portrait(40, 1400, 2000)),
+    "a" * 39 + "2": ("02 large 5000x7000", portrait(24, 5000, 7000)),
+    "a" * 39 + "3": ("03 mixed wide pages", [(1400, 2000, "JPEG")] * 3 + [(2800, 2000, "JPEG")] + [(1400, 2000, "JPEG")] * 4 + [(2800, 2000, "JPEG")] * 2 + [(1400, 2000, "JPEG")] * 8),
+    "a" * 39 + "4": ("04 webtoon strip 800x20000", portrait(6, 800, 20000)),
+    "a" * 39 + "5": ("05 webp 2000x3000", portrait(20, 2000, 3000, "WEBP")),
+    "a" * 39 + "6": ("06 png 1200x1800", portrait(16, 1200, 1800, "PNG")),
+    "a" * 39 + "7": ("07 huge 9000x13000", portrait(8, 9000, 13000)),
+    "a" * 39 + "8": ("08 small 600x900", portrait(30, 600, 900)),
+    "a" * 39 + "9": ("09 odd pages 7", portrait(7, 1000, 1500)),
+    "b" * 39 + "1": ("10 two pages", portrait(2, 1000, 1500)),
+    "b" * 39 + "2": ("11 one page", portrait(1, 1000, 1500)),
+    "b" * 39 + "3": ("12 wide first", [(2800, 2000, "JPEG")] + [(1400, 2000, "JPEG")] * 10),
+    # page: 1 good, 2 cut at 50%, 3 cut at 90%, 4 header + garbage, 5 HTML with status 200, 6 empty, 7 cut on the first request only, 8 good
+    "b" * 39 + "4": ("13 corrupt pages", portrait(8, 1400, 2000)),
+    "b" * 39 + "5": ("14 progressive 6000x8500", portrait(10, 6000, 8500, "PROG")),
+    "b" * 39 + "6": ("15 thin 300x9000", portrait(6, 300, 9000)),
+    "b" * 39 + "7": ("16 panorama 9000x500", portrait(6, 9000, 500)),
+    "b" * 39 + "8": ("17 png16 3000x4200", portrait(4, 3000, 4200, "PNG16")),
+    "b" * 39 + "9": ("18 animated gif", portrait(4, 500, 700, "GIF")),
+}
+CORRUPT = "b" * 39 + "4"
+# Control through GET /__mode?race=1&nonce=1&late_max=600&slow=3000
+MODE = {"race": 0, "nonce": 0, "late_max": 600, "slow": 3000, "corrupt_ok": 0}
+NONCE = [0]
+FIRST = {}
+FIRST_LOCK = threading.Lock()
+SEEN_CORRUPT = {}
+STATS = {"requests": 0, "duplicates": 0, "urls": set()}
+
+PROGRESS = {}
+ISNEW = {k: True for k in ARCHIVES}
+TAGS = {k: "artist:mock, language:korean, date_added:1700000000" for k in ARCHIVES}
+SUMMARY = {k: "" for k in ARCHIVES}
+CATEGORIES = [{"id": "SET_1", "name": "Alpha", "pinned": "0", "search": "", "archives": []}]
+BOOKMARK = ""
+JOBS = {}
+THUMB_READY = set()
+
+
+def page_image(arc, index):
+    w, h, fmt = ARCHIVES[arc][1][index]
+    ext = {"JPEG": "jpg", "WEBP": "webp", "PNG": "png", "PROG": "prog.jpg", "PNG16": "16.png", "GIF": "gif"}[fmt]
+    path = os.path.join(CACHE, f"{arc[-2:]}_{index}.{ext}")
+    with GEN:
+      if not os.path.exists(path):
+        img = Image.effect_noise((max(w // 8, 16), max(h // 8, 16)), 40).convert("RGB").resize((w, h), Image.BILINEAR)
+        d = ImageDraw.Draw(img)
+        hue = (index * 37) % 200
+        d.rectangle([0, 0, w, min(h // 6, 2000)], fill=(40 + hue // 2, 90, 200 - hue // 2))
+        d.rectangle([w // 10, h // 10, w * 9 // 10, h * 9 // 10], outline=(255, 255, 0), width=max(w // 200, 2))
+        d.text((w // 8, h // 8), f"{ARCHIVES[arc][0]}  p{index + 1}  {w}x{h}", fill=(255, 255, 255), font_size=max(w // 20, 16))
+        tmp = path + ".tmp"
+        if fmt == "PROG":
+            img.save(tmp, "JPEG", quality=85, progressive=True)
+        elif fmt == "PNG16":
+            write_png16(tmp, img)
+        elif fmt == "GIF":
+            frames = [img.rotate(a).convert("P") for a in (0, 8, 16, 24)]
+            frames[0].save(tmp, "GIF", save_all=True, append_images=frames[1:], duration=150, loop=0)
+        else:
+            img.save(tmp, fmt, **({"quality": 80} if fmt in ("JPEG", "WEBP") else {}))
+        os.replace(tmp, path)  # atomic: a concurrent request must never read a half-written file
+    return path, {"JPEG": "image/jpeg", "WEBP": "image/webp", "PNG": "image/png", "PROG": "image/jpeg", "PNG16": "image/png", "GIF": "image/gif"}[fmt]
+
+
+def write_png16(path, img):
+    """16 bits per channel RGB PNG (PIL cannot write it): 8 bytes per pixel once decoded on Android."""
+    import struct
+    import zlib
+
+    w, h = img.size
+    px = img.tobytes()
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    comp = zlib.compressobj(1)
+    out = [b"\x89PNG\r\n\x1a\n", chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 16, 2, 0, 0, 0))]
+    body = bytearray()
+    for y in range(h):
+        row = px[y * w * 3:(y + 1) * w * 3]
+        wide = bytearray(len(row) * 2)
+        wide[0::2] = row
+        wide[1::2] = row
+        body += comp.compress(b"\x00" + bytes(wide))
+    body += comp.flush()
+    out += [chunk(b"IDAT", bytes(body)), chunk(b"IEND", b"")]
+    with open(path, "wb") as f:
+        f.write(b"".join(out))
+
+
+def corrupt_body(index, data):
+    """Fixture for archive 13. Returns (bytes, content type)."""
+    n = len(data)
+    if index == 1:
+        return data[:n // 2], "image/jpeg"
+    if index == 2:
+        return data[:n * 9 // 10], "image/jpeg"
+    if index == 3:
+        return data[:600] + os.urandom(n - 600), "image/jpeg"
+    if index == 4:
+        return b"<html><body>502 Bad Gateway</body></html>", "text/html"
+    if index == 5:
+        return b"", "image/jpeg"
+    if index == 6 and not MODE["corrupt_ok"]:  # the "server" recovers when the test sets corrupt_ok=1
+        return b"<html><body>503 Service Unavailable</body></html>", "text/html"
+    return data, "image/jpeg"
+
+
+def thumb(arc, index=0):
+    path = os.path.join(CACHE, f"t_{arc[-2:]}_{index}.jpg")
+    if not os.path.exists(path):
+        w, h, _ = ARCHIVES[arc][1][min(index, len(ARCHIVES[arc][1]) - 1)]
+        img = Image.new("RGB", (300, max(int(300 * h / w), 1) if h < w * 3 else 900), ((index * 37) % 255, 120, 90))
+        ImageDraw.Draw(img).text((10, 10), f"{ARCHIVES[arc][0][:12]} p{index + 1}", fill=(255, 255, 255), font_size=24)
+        img.save(path, "JPEG", quality=70)
+    return path
+
+
+def archive_json(arc):
+    title, pages = ARCHIVES[arc]
+    return {
+        "arcid": arc, "title": title, "filename": title + ".zip", "tags": TAGS[arc], "summary": SUMMARY[arc],
+        "isnew": "true" if ISNEW[arc] else "false", "extension": "zip", "progress": PROGRESS.get(arc, 0),
+        "pagecount": len(pages), "lastreadtime": 0, "size": 12345678, "toc": [],
+    }
+
+
+class H(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body=b"", ctype="application/json"):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            try:
+                self.wfile.write(body)
+            except OSError:
+                pass
+
+    def _json(self, obj, code=200):
+        self._send(code, json.dumps(obj).encode("utf-8"))
+
+    def _race(self, path, ctype):
+        """The first request for a URL is served at once. A later one answers shortly after the first has finished and
+        then streams slowly: the app sees a late response for a page it already has, and keeps a cache editor open."""
+        with FIRST_LOCK:
+            ev = FIRST.get(self.path)
+            first = ev is None
+            if first:
+                ev = FIRST[self.path] = threading.Event()
+        with open(path, "rb") as f:
+            data = f.read()
+        if first:
+            self._send(200, data, ctype)
+            ev.set()
+            return
+        ev.wait(30)
+        time.sleep(random.uniform(0, MODE["late_max"] / 1000))
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        steps = 30
+        try:
+            for i in range(steps):
+                self.wfile.write(data[len(data) * i // steps:len(data) * (i + 1) // steps])
+                time.sleep(MODE["slow"] / 1000 / steps)
+        except OSError:
+            pass
+
+    def _file(self, path, ctype):
+        with open(path, "rb") as f:
+            self._send(200, f.read(), ctype)
+
+    def handle_any(self):
+        global BOOKMARK
+        u = urlparse(self.path)
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        parts = [p for p in u.path.split("/") if p]
+        n = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(n) if n else b""
+        with LOG:
+            print(time.strftime("%H:%M:%S"), self.command, self.path[:110], flush=True)
+        if parts[:1] == ["__mode"]:
+            for k, v in q.items():
+                MODE[k] = int(v)
+            if "reset" in q:
+                STATS.update(requests=0, duplicates=0, urls=set())
+                SEEN_CORRUPT.clear()
+            return self._json({**MODE, "requests": STATS["requests"], "duplicates": STATS["duplicates"], "urls": len(STATS["urls"])})
+        if parts[:1] != ["api"]:
+            return self._send(404, b"{}")
+        p = parts[1:]
+        if p == ["info"]:
+            return self._json({"name": "Mock LRR", "motd": "", "version": "0.9.50", "version_name": "Mock", "has_password": "0", "nofun_mode": "0", "archives_per_page": 100, "server_resizes_images": "0", "server_tracks_progress": "1", "authenticated_progress": "0", "total_archives": len(ARCHIVES), "total_pages_read": 0})
+        if p == ["search"] or p == ["search", "random"]:
+            data = [archive_json(a) for a in sorted(ARCHIVES, key=lambda k: ARCHIVES[k][0])]
+            if p == ["search", "random"]:
+                return self._json({"data": data[:1]})
+            start = int(q.get("start", 0))
+            page = data if start == -1 else data[start:start + 100]
+            return self._json({"data": page, "draw": 0, "recordsFiltered": len(data), "recordsTotal": len(data)})
+        if p == ["categories"]:
+            return self._json(CATEGORIES)
+        if p == ["categories", "bookmark_link"]:
+            return self._json({"operation": "get_bookmark_link", "success": 1, "category_id": BOOKMARK})
+        if p == ["database", "stats"]:
+            return self._json([{"namespace": "artist", "text": "mock", "weight": 12}, {"namespace": "language", "text": "korean", "weight": 12}])
+        if p[:1] == ["minion"]:
+            job = JOBS.get(p[1])
+            if job and time.time() - job > 2:
+                return self._json({"state": "finished", "task": "x", "error": None})
+            return self._json({"state": "active", "task": "x", "error": None})
+        if p[:1] == ["archives"] and len(p) >= 3:
+            arc = p[1]
+            if arc not in ARCHIVES:
+                return self._json({"error": "no such archive"}, 400)
+            sub = p[2:]
+            if sub == ["metadata"]:
+                if self.command == "PUT":
+                    form = {k: v[0] for k, v in parse_qs(body.decode("utf-8"), keep_blank_values=True).items()}
+                    TAGS[arc] = form.get("tags", TAGS[arc])
+                    return self._json({"operation": "update_metadata", "success": 1})
+                return self._json(archive_json(arc))
+            if sub == ["files"]:
+                suffix = ""
+                if MODE["nonce"]:  # every open gets new URLs, so the app's disk cache is always cold
+                    NONCE[0] += 1
+                    suffix = f"&n={NONCE[0]}"
+                return self._json({"job": 0, "pages": [f"./api/archives/{arc}/page?path={i:04d}.img{suffix}" for i in range(len(ARCHIVES[arc][1]))]})
+            if sub == ["files", "thumbnails"]:
+                job = str(1000 + len(JOBS))
+                if arc in THUMB_READY:
+                    return self._json({"operation": "generate_page_thumbnails", "success": 1, "message": "No job queued, all thumbnails already exist."})
+                JOBS[job] = time.time()
+                THUMB_READY.add(arc)
+                return self._json({"job": int(job), "operation": "generate_page_thumbnails", "success": 1}, 202)
+            if sub == ["page"]:
+                idx = int(q["path"].split(".")[0])
+                path, ctype = page_image(arc, idx)
+                STATS["requests"] += 1
+                if self.path in STATS["urls"]:
+                    STATS["duplicates"] += 1
+                STATS["urls"].add(self.path)
+                if arc == CORRUPT:
+                    with open(path, "rb") as f:
+                        data, ctype = corrupt_body(idx, f.read())
+                    return self._send(200, data, ctype)
+                if MODE["race"]:
+                    return self._race(path, ctype)
+                return self._file(path, ctype)
+            if sub == ["thumbnail"]:
+                if self.command == "PUT":
+                    return self._json({"operation": "update_thumbnail", "success": 1})
+                idx = max(int(q.get("page", 1)) - 1, 0)
+                return self._file(thumb(arc, idx), "image/jpeg")
+            if sub == ["isnew"]:
+                ISNEW[arc] = self.command == "PUT"
+                return self._json({"operation": "clear_new", "success": 1})
+            if sub[:1] == ["progress"]:
+                PROGRESS[arc] = int(sub[1])
+                return self._json({"operation": "update_progress", "success": 1, "progress": PROGRESS[arc]})
+        return self._json({"error": "not found: " + u.path}, 404)
+
+    do_GET = do_POST = do_PUT = do_DELETE = do_HEAD = handle_any
+
+
+if __name__ == "__main__":
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else int(os.environ.get("LRR_MOCK_PORT", "39300"))
+    # Pre-generate the slow ones lazily; only announce the port here.
+    print("mock LRR on", port, flush=True)
+    ThreadingHTTPServer(("0.0.0.0", port), H).serve_forever()

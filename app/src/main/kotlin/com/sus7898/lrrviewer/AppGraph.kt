@@ -16,6 +16,7 @@ import com.sus7898.lrrviewer.data.PageInfoRepository
 import com.sus7898.lrrviewer.data.ReadingProgressRepository
 import com.sus7898.lrrviewer.data.SecureStore
 import com.sus7898.lrrviewer.data.SettingsRepository
+import com.sus7898.lrrviewer.data.SingleFlightInterceptor
 import com.sus7898.lrrviewer.data.api.LrrApi
 import com.sus7898.lrrviewer.data.api.LrrAuthInterceptor
 import com.sus7898.lrrviewer.data.db.AppDatabase
@@ -71,7 +72,10 @@ class AppGraph(private val app: Application) {
     val imageLoader: ImageLoader = ImageLoader.Builder(app)
         // Same OkHttp client as the API, so the auth interceptor and cleartext policy apply to images too.
         // Coil 3 ignores HTTP cache headers by default, which is what we want: LANraragi sends none.
-        .components { add(OkHttpNetworkFetcherFactory(callFactory = { httpClient })) }
+        .components {
+            add(SingleFlightInterceptor())
+            add(OkHttpNetworkFetcherFactory(callFactory = { httpClient }))
+        }
         .diskCache {
             DiskCache.Builder()
                 .directory(app.cacheDir.resolve("image_cache").toOkioPath())

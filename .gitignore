@@ -19,3 +19,8 @@ app/release/
 .DS_Store
 # Lockfile is generated on the fly in CI for vulnerability scanning
 gradle.lockfile
+
+# Runtime smoke test output (scripts/smoke)
+scripts/smoke/out/
+scripts/smoke/mock_cache/
+scripts/smoke/__pycache__/

@@ -33,6 +33,12 @@ class ReaderKeyEventsTest {
     }
 
     @Test
+    fun `back from a mouse opens the menus, every other back stays a real back`() {
+        assertEquals(ReaderKey.TOGGLE_MENU, ReaderKeyEvents.map(KeyEvent.KEYCODE_BACK, shift = false, volumeKeys = true, fromMouse = true))
+        assertNull(map(KeyEvent.KEYCODE_BACK))
+    }
+
+    @Test
     fun `volume keys only when enabled`() {
         assertNull(map(KeyEvent.KEYCODE_VOLUME_DOWN, volume = false))
         assertEquals(ReaderKey.NEXT, map(KeyEvent.KEYCODE_VOLUME_DOWN, volume = true))
