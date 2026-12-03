@@ -29,6 +29,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
@@ -71,6 +72,9 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private const val WEBTOON_MAX_ZOOM = 3f
+
+/** How long a jump waits for the sizes of its target pages (a download on a slow server may take longer). */
+private const val JUMP_SIZE_WAIT_MS = 3_000L
 
 /**
  * Continuous vertical scrolling (webtoon) reader.
@@ -118,8 +122,21 @@ fun WebtoonReader(
         snapshotFlow { if (!listState.canScrollForward && items.isNotEmpty()) items.lastIndex else listState.firstVisibleItemIndex }
             .collect { index -> items.getOrNull(index)?.let { onPageChanged(it.page) } }
     }
-    LaunchedEffect(jumpEvents, items) {
-        jumpEvents.collect { p -> items.firstIndexOfPage(p)?.let { scrollIgnoringInterruption { listState.scrollToItem(it) } } }
+    // A page of unknown size is a short placeholder row. Jumping onto it near the end clamps the scroll, and when the
+    // row grows to its real height the list stays put: End on a new book stopped at the top of the last page.
+    // So read the sizes of the target and the next two pages first (briefly; a broken page does not hold the jump).
+    val currentSizeFailures by rememberUpdatedState(sizeFailures)
+    LaunchedEffect(jumpEvents) {
+        jumpEvents.collect { p ->
+            val wanted = p..minOf(p + 2, currentItems.lastOrNull()?.page ?: p)
+            wanted.forEach(onNeedSize)
+            withTimeoutOrNull(JUMP_SIZE_WAIT_MS) {
+                snapshotFlow {
+                    currentItems.none { it is WebtoonItem.Pending && it.page in wanted && it.page !in currentSizeFailures }
+                }.first { it }
+            }
+            currentItems.firstIndexOfPage(p)?.let { scrollIgnoringInterruption { listState.scrollToItem(it) } }
+        }
     }
     // Taps on the top/bottom zones and page keys scroll by a fraction of the viewport, not by whole (tall) items.
     LaunchedEffect(scrollEvents) {

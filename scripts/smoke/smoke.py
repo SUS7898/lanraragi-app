@@ -554,6 +554,8 @@ def background():
 def webtoon():
     """Tall strip tiling, drag, keys, double-tap zoom, auto-scroll to the end, long press."""
     clear_logs()
+    # Forget the page sizes so End meets a last page of unknown size, as on a new book (§I-15).
+    shell(f"sqlite3 /data/data/{PKG}/databases/lrrviewer.db 'delete from page_info;'")
     if not open_reader("04 webtoon"):
         return
     print("  ", shot("webtoon_paged"))
