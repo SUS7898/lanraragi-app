@@ -48,6 +48,7 @@
 - [x] v0.1.9 릴리스 전 전체 실행 점검(2026-12-03, 새 AVD `lrr-tablet` + 폰 크기): 상세 화면 진행률 미갱신(§I-14) 수정, 앱 아이콘 교체(DESIGN §11)
 - [x] v0.1.9 릴리스 게시 (Release run 47048666895)
 - [x] v0.1.10: 웹툰 점프가 대상 쪽 크기를 먼저 읽고 스크롤(§I-15), `webtoon` 시험이 크기 캐시를 비우고 시작
+- [x] v0.1.10 릴리스 게시 (Release run 47053002433)
 - [ ] v0.1.9 실기기 테스트 (§9i, 특히 Rii 오른쪽 클릭의 삼성 동작)
 - [ ] 실기기 피드백 반영 (제스처 감도, 웹툰 모드 줌, 탭존 비율 등)
 
@@ -109,3 +110,5 @@
 | 2026-12-03 | 로컬 v0.1.10 (`.\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleRelease "-PappVersionName=0.1.10"`) | ✅ 84 tests, Lint 0 errors/14 warnings(버전 핀), versionCode 1010 |
 | 2026-12-03 | 에뮬레이터 폰 크기(1080×2340), 매번 앱을 지우고 새로 설치 + `webtoon` 시나리오, v0.1.9 대 v0.1.10 각 2회 | v0.1.9 ❌ 2/2 "5 / 6"에서 멈춤(§I-15 재현) → v0.1.10 ✅ 2/2 "6 / 6" |
 | 2026-12-03 | v0.1.10 태블릿 크기 `webtoon`·`webtoon_retry`·`overview`·`keys` | ✅ 36/36 |
+| 2026-12-03 | CI run 47052287611·47052287645 + Security Scan run 47052287624·47052287675 (커밋 b9fe1dc, v0.1.10) | ✅ 전부 성공 |
+| 2026-12-03 | Release run 47053002433 (태그 v0.1.10) | ✅ lrr-viewer-v0.1.10.apk · SHA256SUMS · SIGNING-CERT · idsig · mapping 게시 |
