@@ -46,6 +46,7 @@
 - [x] v0.1.7에서 추가된 리더 경로 전체의 실행 점검(에뮬레이터, `scripts/smoke`): 크래시 3건·기능 결함 다수 발견해 수정 (§I-2~§I-13)
 - [x] v0.1.9: 위 수정, telephoto 0.19.0, `SingleFlightInterceptor`, 비정상 종료 기록
 - [x] v0.1.9 릴리스 전 전체 실행 점검(2026-12-03, 새 AVD `lrr-tablet` + 폰 크기): 상세 화면 진행률 미갱신(§I-14) 수정, 앱 아이콘 교체(DESIGN §11)
+- [x] v0.1.9 릴리스 게시 (Release run 47048666895)
 - [ ] v0.1.9 실기기 테스트 (§9i, 특히 Rii 오른쪽 클릭의 삼성 동작)
 - [ ] 실기기 피드백 반영 (제스처 감도, 웹툰 모드 줌, 탭존 비율 등)
 
@@ -102,3 +103,5 @@
 | 2026-12-03 | 에뮬레이터(새 AVD `lrr-tablet` 2560×1600·키보드 없음, API 34) + v0.1.9 R8 릴리스 APK + 모의 서버(39300) — `scripts/smoke` 전체 13묶음(폰 크기 1080×2340 포함) | 242/245. 실패 3건: 리더에서 돌아온 상세 화면 진행률 미갱신(앱 결함 §I-14), 웹툰 "다시 시도" 0개·폰 크기 회전 2→4(시험 스크립트 가정 오류, 앱 정상 §F-7). 일부러 낸 네이티브 종료(`native_exit`) 말고는 크래시 버퍼 비어 있고 프로세스 생존, 경합 조건 0/10 라운드 |
 | 2026-12-03 | 로컬 v0.1.9 + §I-14 수정 (`.\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleRelease "-PappVersionName=0.1.9"`) | ✅ 84 tests, Lint 0 errors/14 warnings(버전 핀) |
 | 2026-12-03 | 수정본 APK로 영향 묶음 재실행(앱 데이터 지우고: setup, double_esc·closing_wheel·mouse_back, corrupt·webtoon_retry, keys·rotate, overview·next_archive·search·sheet, phone) | 131/132. §I-14 수정 확인(8쪽에서 닫으면 상세 "8 / 30"), 고친 웹툰 재시도·회전 시험 통과. 실패 1건은 원래 있던 결함 §I-15(웹툰 End가 크기 모르는 마지막 쪽에 못 닿음, 다음 버전) |
+| 2026-12-03 | CI run 47047876303·47047876150 + Security Scan run 47047876247·47047876173 (커밋 d86dafe, v0.1.9 + 아이콘) | ✅ 전부 성공 |
+| 2026-12-03 | Release run 47048666895 (태그 v0.1.9) | ✅ lrr-viewer-v0.1.9.apk · SHA256SUMS · SIGNING-CERT · idsig · mapping 게시 |
