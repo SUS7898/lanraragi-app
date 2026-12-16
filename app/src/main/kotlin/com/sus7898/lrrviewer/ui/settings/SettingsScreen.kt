@@ -36,7 +36,7 @@ import kotlinx.coroutines.withContext
 private val CACHE_SIZE_OPTIONS = listOf(256, 512, 1024, 2048, 4096)
 
 @Composable
-fun SettingsScreen(graph: AppGraph, onOpenCategoryOrder: () -> Unit) {
+fun SettingsScreen(graph: AppGraph, onOpenCategoryOrder: () -> Unit, onOpenServerScan: () -> Unit = {}) {
     val settings by graph.settingsState.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -58,6 +58,11 @@ fun SettingsScreen(graph: AppGraph, onOpenCategoryOrder: () -> Unit) {
                 subtitle = "끄면 http:// 로 시작하는 모든 연결을 차단합니다 (HTTPS 서버 전용)",
                 checked = settings.allowCleartext,
             ) { v -> update { it.copy(allowCleartext = v) } }
+            ListItem(
+                headlineContent = { Text("서버 스캔·정리") },
+                supportingContent = { Text("콘텐츠 폴더 재스캔 · 미태그 태깅 · 썸네일") },
+                modifier = Modifier.clickable(onClick = onOpenServerScan),
+            )
         }
 
         item {

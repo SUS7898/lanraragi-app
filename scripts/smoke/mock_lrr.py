@@ -60,6 +60,32 @@ BOOKMARK = ""
 JOBS = {}
 THUMB_READY = set()
 
+# Server scan (docs/design/2026-12-server-scan.md): a rescan adds 3 untagged NEW archives after 2 more /api/info polls;
+# plugin jobs finish after 2 detail polls, every third one fails (success 0).
+SCAN = {"rescan_polls": -1, "added": False, "plugin_jobs": {}, "next_job": 5000}
+NEW_ARCS = {"c" * 39 + str(i): (f"2{i} rescanned {i}", portrait(5, 1000, 1500)) for i in range(1, 4)}
+PLUGINS = [{"namespace": "mockmeta", "name": "Mock Metadata", "type": "metadata", "author": "smoke", "version": "1.0",
+            "description": "Adds mock:tagged", "oneshot_arg": "Gallery URL (optional)", "icon": "", "parameters": [],
+            "future_field": {"ignored": True}}]
+
+
+def is_untagged(arc):
+    return all(t.strip().split(":")[0] in ("date_added", "") for t in TAGS[arc].split(","))
+
+
+def rescan_tick():
+    """Called on each /api/info: completes a pending rescan on the 3rd poll."""
+    if SCAN["rescan_polls"] < 0 or SCAN["added"]:
+        return
+    SCAN["rescan_polls"] += 1
+    if SCAN["rescan_polls"] > 2:
+        for k, v in NEW_ARCS.items():
+            ARCHIVES[k] = v
+            ISNEW[k] = True
+            TAGS[k] = "date_added:1760000000"
+            SUMMARY[k] = ""
+        SCAN["added"] = True
+
 
 def page_image(arc, index):
     w, h, fmt = ARCHIVES[arc][1][index]
@@ -220,9 +246,15 @@ class H(BaseHTTPRequestHandler):
             return self._send(404, b"{}")
         p = parts[1:]
         if p == ["info"]:
+            rescan_tick()
             return self._json({"name": "Mock LRR", "motd": "", "version": "0.9.50", "version_name": "Mock", "has_password": "0", "nofun_mode": "0", "archives_per_page": 100, "server_resizes_images": "0", "server_tracks_progress": "1", "authenticated_progress": "0", "total_archives": len(ARCHIVES), "total_pages_read": 0})
         if p == ["search"] or p == ["search", "random"]:
-            data = [archive_json(a) for a in sorted(ARCHIVES, key=lambda k: ARCHIVES[k][0])]
+            arcs = sorted(ARCHIVES, key=lambda k: ARCHIVES[k][0])
+            if q.get("newonly") == "true":
+                arcs = [a for a in arcs if ISNEW[a]]
+            if q.get("untaggedonly") == "true":
+                arcs = [a for a in arcs if is_untagged(a)]
+            data = [archive_json(a) for a in arcs]
             if p == ["search", "random"]:
                 return self._json({"data": data[:1]})
             start = int(q.get("start", 0))
@@ -234,6 +266,38 @@ class H(BaseHTTPRequestHandler):
             return self._json({"operation": "get_bookmark_link", "success": 1, "category_id": BOOKMARK})
         if p == ["database", "stats"]:
             return self._json([{"namespace": "artist", "text": "mock", "weight": 12}, {"namespace": "language", "text": "korean", "weight": 12}])
+        if p == ["shinobu"]:
+            return self._json({"operation": "shinobu_status", "success": 1, "is_alive": 1, "pid": 4242})
+        if p == ["shinobu", "rescan"]:
+            SCAN["rescan_polls"] = 0
+            return self._json({"operation": "shinobu_rescan", "success": 1, "new_pid": 4243})
+        if p == ["shinobu", "restart"]:
+            return self._json({"operation": "shinobu_restart", "success": 1, "new_pid": 4244})
+        if p == ["archives", "untagged"]:
+            return self._json([a for a in sorted(ARCHIVES) if is_untagged(a)])
+        if p == ["plugins", "metadata"]:
+            return self._json(PLUGINS)
+        if p == ["plugins", "queue"]:
+            SCAN["next_job"] += 1
+            job = str(SCAN["next_job"])
+            SCAN["plugin_jobs"][job] = {"arc": q.get("id", ""), "polls": 0, "fail": SCAN["next_job"] % 3 == 0}
+            return self._json({"operation": "queue_plugin_exec", "success": 1, "job": int(job)})
+        if p == ["regen_thumbs"]:
+            job = str(1000 + len(JOBS))
+            JOBS[job] = time.time()
+            return self._json({"operation": "regen_thumbnails", "success": 1, "job": int(job)})
+        if p == ["search", "cache"]:
+            return self._json({"operation": "clear_cache", "success": 1})
+        if p[:1] == ["minion"] and p[2:] == ["detail"]:
+            pj = SCAN["plugin_jobs"].get(p[1])
+            if pj is None:
+                return self._json({"error": "No job with this ID."}, 404)
+            pj["polls"] += 1
+            if pj["polls"] < 2:
+                return self._json({"state": "active", "task": "run_plugin", "result": None})
+            if pj["fail"]:
+                return self._json({"state": "finished", "task": "run_plugin", "result": {"type": "metadata", "success": 0, "error": "mock: no match", "data": {"error": "mock: no match"}}})
+            return self._json({"state": "finished", "task": "run_plugin", "result": {"type": "metadata", "success": 1, "error": None, "data": {"new_tags": " mock:tagged"}}})
         if p[:1] == ["minion"]:
             job = JOBS.get(p[1])
             if job and time.time() - job > 2:
@@ -248,6 +312,7 @@ class H(BaseHTTPRequestHandler):
                 if self.command == "PUT":
                     form = {k: v[0] for k, v in parse_qs(body.decode("utf-8"), keep_blank_values=True).items()}
                     TAGS[arc] = form.get("tags", TAGS[arc])
+                    SUMMARY[arc] = form.get("summary", SUMMARY[arc])
                     return self._json({"operation": "update_metadata", "success": 1})
                 return self._json(archive_json(arc))
             if sub == ["files"]:

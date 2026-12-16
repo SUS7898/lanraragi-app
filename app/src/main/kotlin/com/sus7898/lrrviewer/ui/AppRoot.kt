@@ -34,6 +34,7 @@ import com.sus7898.lrrviewer.ui.home.HomeScreen
 import com.sus7898.lrrviewer.ui.library.LibraryRequest
 import com.sus7898.lrrviewer.ui.reader.ReaderScreen
 import com.sus7898.lrrviewer.ui.settings.CategoryOrderScreen
+import com.sus7898.lrrviewer.ui.settings.ServerScanScreen
 import com.sus7898.lrrviewer.ui.settings.ServerSetupScreen
 import com.sus7898.lrrviewer.update.UpdateManager
 import kotlinx.coroutines.delay
@@ -46,6 +47,7 @@ import kotlinx.serialization.Serializable
 @Serializable data class ReaderRoute(val id: String, val page: Int = -1)
 @Serializable object CategoryOrderRoute
 @Serializable data class PagesRoute(val id: String)
+@Serializable object ServerScanRoute
 
 @Composable
 fun AppRoot(graph: AppGraph, settings: AppSettings) {
@@ -68,6 +70,7 @@ fun AppRoot(graph: AppGraph, settings: AppSettings) {
                 onOpenArchive = { id -> navController.navigate(ArchiveRoute(id)) },
                 onOpenReader = { id, page -> navController.navigate(ReaderRoute(id, page)) { launchSingleTop = true } },
                 onOpenCategoryOrder = { navController.navigate(CategoryOrderRoute) },
+                onOpenServerScan = { navController.navigate(ServerScanRoute) { launchSingleTop = true } },
             )
         }
         composable<ArchiveRoute> { entry ->
@@ -107,6 +110,16 @@ fun AppRoot(graph: AppGraph, settings: AppSettings) {
                 id = route.id,
                 onBack = dropUnlessResumed { navController.popBackStack() },
                 onOpenReader = { page -> navController.navigate(ReaderRoute(route.id, page)) { launchSingleTop = true } },
+            )
+        }
+        composable<ServerScanRoute> {
+            ServerScanScreen(
+                graph = graph,
+                onBack = dropUnlessResumed { navController.popBackStack() },
+                onShowNew = dropUnlessResumed {
+                    graph.pendingLibraryRequest.value = LibraryRequest.NewOnly
+                    navController.popBackStack<HomeRoute>(inclusive = false)
+                },
             )
         }
         composable<CategoryOrderRoute> {

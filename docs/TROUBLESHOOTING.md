@@ -344,6 +344,23 @@
 - 해결: API 30+에서 다음 실행 때 `getHistoricalProcessExitReasons`로 네이티브 크래시·ANR·화면에 떠 있을 때의 강제 종료를 찾아 설정 → 정보 → 최근 크래시 로그에 남긴다. 사용자가 adb 없이 원인을 알려 줄 수 있다.
   `adb shell kill -11 <pid>`로 "네이티브 크래시" 기록을 확인.
 
+## J. 서버 스캔 API 실측 (2026-12-16, LANraragi `dev` 소스로 확인 — 실서버 확인은 TEST_CHECKLIST §9k)
+클라우드 세션에서는 `raw.githubusercontent.com`으로 LANraragi 소스 파일을 받을 수 있었다(GitHub API로 다른 저장소 조회는 §B-2대로 막힘).
+
+### J-1. `/api/plugins/queue`는 태그를 저장하지 않는다 (설계 가정 오류)
+- 사실: `run_plugin` Minion 작업은 `use_plugin`만 호출해 `{type, success, error, data:{new_tags, title?, summary?}}`로 `finish`한다. DB 쓰기는 없다.
+  웹 UI의 일괄 태깅은 웹소켓(`Batch.pm`)에서 `set_tags($id, new_tags, 1)`(덧붙이기)·`set_title`·`set_summary`를 따로 한다.
+- 작업은 플러그인이 실패해도 `state: finished`다. 성패는 `GET /api/minion/{job}/detail` 🔑의 `result.success`(0/1). 기본 `GET /api/minion/{job}`에는 `result`가 없다.
+- `new_tags`는 기존 태그에 없는 것만, 앞에 공백이 붙은 `" a:b, c:d"` 형태. 제목은 서버 설정 `can_replacetitles`일 때만 온다.
+- 대응: 앱이 결과를 읽어 새로 받은 메타데이터에 덧붙이고 `PUT metadata`(덮어쓰기, 세 값 함께)로 저장(`ServerScanController.applyPluginResult`).
+
+### J-2. 그 밖의 응답 형태
+- `GET /api/shinobu` → `{operation, success, is_alive: 0/1, pid}`. `POST /api/shinobu/rescan|restart` → `{success, new_pid}` (작업 ID 없음 → 작품 수로 진행 판단).
+- `POST /api/regen_thumbs?force=` → `{job}` 🔑. `force`는 `"false"`가 아니면 참으로 본다(문자열 비교).
+- `GET /api/plugins/metadata` 🔑 → `PluginInfo` 배열. `icon`(base64), `parameters`, `registry`, `sha256`, `origin` 등 앱이 안 쓰는 키가 있다 → `ignoreUnknownKeys` + Lenient.
+  `oneshot_arg`는 문자열 또는 null(선택 인자 설명).
+- `DELETE /api/search/cache` 🔑 → `OperationResponse`.
+
 ## K. v0.1.11 구현 메모 (2026-12-16, 클라우드 세션 — 빌드는 CI로만 확인)
 
 ### K-1. `ArrayDeque.removeFirst()`/`removeLast()`는 compileSdk 35에서 NewApi 위험

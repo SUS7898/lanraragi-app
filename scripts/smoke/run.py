@@ -15,6 +15,7 @@ from smoke_extra import SCENARIOS
 from smoke_misc import lock, search, sheet
 from smoke_race import race
 from smoke_rii import rii
+from smoke_scan import scan
 
 SERVER = f"http://10.0.2.2:{MOCK_PORT}"
 
@@ -32,7 +33,7 @@ def setup():
     ok("library shown", find("보기 방식 전환") is not None)
 
 
-SCENARIOS.update({f.__name__: f for f in (setup, search, sheet, lock, race, rii)})
+SCENARIOS.update({f.__name__: f for f in (setup, search, sheet, lock, race, rii, scan)})
 ALL = ["race", "all_archives", "keys", "touch", "interrupt", "double_esc", "closing_wheel", "mouse_back", "corrupt", "webtoon_retry", "rii", "modes", "rotate", "recreate",
        "background", "webtoon", "huge", "overview", "next_archive", "search", "sheet", "extremes", "native_exit", "lock"]
 

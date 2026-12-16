@@ -141,6 +141,11 @@ val date = 1000 * (getNSTag(arc.tags, "date_added")?.first()?.toLong() ?: 0)
 | 페이지 썸네일 | `POST /api/archives/{id}/files/thumbnails` → 200(모두 있음) / 202 `{job}`; `GET …/thumbnail?page=N&no_fallback=true` | page는 1-based. no_fallback 없으면 생성 전 자리표시 이미지 |
 | 썸네일 지정 | `PUT /api/archives/{id}/thumbnail?page=N` 🔑 | 표지 변경 후 앱 캐시의 썸네일 URL을 지울 것 |
 | 태그 통계 | `GET /api/database/stats?minweight&hide_excluded_namespaces` → `[{namespace,text,weight}]` | 자동완성 |
+| 파일 감시자 | `GET /api/shinobu` 🔑 → `{is_alive, pid}`, `POST /api/shinobu/rescan` 🔑(filemap 초기화 + 재시작 = 전체 재스캔), `POST /api/shinobu/restart` 🔑 | 구서버 404 |
+| 미태그 | `GET /api/archives/untagged` → `[arcid…]` | 웹 UI 일괄 태깅과 같은 기준 |
+| 플러그인 | `GET /api/plugins/metadata` 🔑, `POST /api/plugins/queue?plugin&id&priority` 🔑 → `{job}` | 작업은 결과만 계산, **저장 안 함** → `GET /api/minion/{job}/detail` 🔑의 `result.data`를 앱이 `PUT metadata`로 씀 |
+| 썸네일 재생성 | `POST /api/regen_thumbs?force=` 🔑 → `{job}` → `GET /api/minion/{job}` | |
+| 검색 캐시 | `DELETE /api/search/cache` 🔑 | |
 | 인증 | 헤더 `Authorization: Bearer base64(api_key)` | No-Fun 모드면 모든 API에 필요 |
 
 `arcid`가 `TANK_`로 시작하면 탄코본(묶음). 검색 결과에 섞여 나옴(`groupby_tanks=true`).
@@ -168,6 +173,12 @@ v0.1.11(후보): **아카이브를 길게 누르면 어디서나 같은 빠른 �
 진행률 맥락(이어 읽기·기록)에서는 "완독으로 표시"(실행 취소 가능, 서버 진행률은 전진만)와 "기록에서 삭제"(툼스톤)가 추가되고, 서버에서 지워진 작품은
 축소 시트(기록 삭제·다시 시도·상세)로 연다. 설계: `docs/design/2026-12-continue-reading-long-press.md`.
 v0.1.5: 동기화 파일·백업 · 카드 빠른 메뉴 · 리더 마지막 페이지 별점 · 페이지 격자 · 검색 자동완성/기록 · 이어 읽기 줄 · 페이지 공유/저장/썸네일 지정 · 넘김 애니메이션.
+
+## 5c. 서버 스캔·정리 (v0.1.11 후보)
+설정 → 서버 → "서버 스캔·정리"(`ServerScanRoute`). 콘텐츠 폴더 재스캔(작품 수 변화로 완료 판정 → "신규 보기" = 서재 `LibraryRequest.NewOnly`),
+미태그 작품에 메타데이터 플러그인 일괄 실행(서버 계산 + 앱이 태그 덧붙여 저장, 동시 3개), 썸네일 재생성, 검색 캐시 비우기. 모든 쓰기는 🔑 + 확인 다이얼로그.
+상태는 `AppGraph.serverScan`(`data/ServerScanController`, 순수 Kotlin)에 있어 화면을 나가도 유지되고, 상태 폴링은 화면이 보일 때만 한다.
+빈 서재(필터 없음)에도 진입 버튼. 설계: `docs/design/2026-12-server-scan.md`(§10 구현 메모).
 
 ## 6. 자체 업데이트 설계
 1. `GET https://api.github.com/repos/{owner}/{repo}/releases/latest` (하루 1회 자동 + 수동).

@@ -175,6 +175,12 @@ class LibraryViewModel(
     fun applyRequest(request: LibraryRequest) {
         when (request) {
             is LibraryRequest.Search -> searchTag(request.text)
+            // Keeps the sort; a new-only change alone is not "navigational", so push explicitly.
+            LibraryRequest.NewOnly -> {
+                val q = _state.value.query
+                _state.update { it.copy(searchText = "") }
+                setQuery(SearchQuery(sortBy = q.sortBy, order = q.order, groupTanks = q.groupTanks, newOnly = true), push = true)
+            }
         }
     }
 

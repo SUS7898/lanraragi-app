@@ -55,7 +55,12 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LibraryScreen(graph: AppGraph, onOpenArchive: (String) -> Unit, onOpenReader: (String, Int) -> Unit) {
+fun LibraryScreen(
+    graph: AppGraph,
+    onOpenArchive: (String) -> Unit,
+    onOpenReader: (String, Int) -> Unit,
+    onOpenServerScan: () -> Unit = {},
+) {
     val vm: LibraryViewModel = viewModel {
         LibraryViewModel(graph.api, graph.settingsState, graph.favorites, graph.progress, graph.settings::recordSearch)
     }
@@ -199,7 +204,16 @@ fun LibraryScreen(graph: AppGraph, onOpenArchive: (String) -> Unit, onOpenReader
                 when {
                     state.loading && state.items.isEmpty() -> LoadingView(message = "서재를 불러오는 중…")
                     state.items.isEmpty() && state.error != null -> ErrorView(state.error!!, onRetry = { vm.refresh() })
-                    state.items.isEmpty() -> EmptyView(if (state.hasActiveFilters) "조건에 맞는 항목이 없습니다 (뒤로 가기: 필터 초기화)" else "결과가 없습니다")
+                    state.items.isEmpty() && state.hasActiveFilters -> EmptyView("조건에 맞는 항목이 없습니다 (뒤로 가기: 이전 보기 / 필터 초기화)")
+                    // An empty library: new files may not have been picked up by the server yet.
+                    state.items.isEmpty() -> Column(
+                        Modifier.fillMaxSize(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Text("결과가 없습니다", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton(onClick = onOpenServerScan) { Text("서버 스캔·정리 열기") }
+                    }
                     else -> LazyVerticalGrid(
                         columns = if (settings.libraryListView) GridCells.Fixed(1) else GridCells.Adaptive(minSize = settings.gridMinColumnDp.dp),
                         state = gridState,

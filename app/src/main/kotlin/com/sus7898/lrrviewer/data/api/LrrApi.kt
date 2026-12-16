@@ -212,6 +212,55 @@ class LrrApi(
 
     suspend fun setNew(id: String) = send(api("archives", id, "isnew").build(), "PUT")
 
+    // ------------------------------------------------------------------ server scan / maintenance (docs/design/2026-12-server-scan.md)
+
+    /** 🔑 File watcher status. 404 on servers without the Shinobu API. */
+    suspend fun shinobuStatus(): ShinobuStatus = getJson(api("shinobu").build())
+
+    /** 🔑 Clears the filemap and restarts the watcher: a full rescan of the content folder. */
+    suspend fun shinobuRescan() { send(api("shinobu", "rescan").build(), "POST") }
+
+    /** 🔑 */
+    suspend fun shinobuRestart() { send(api("shinobu", "restart").build(), "POST") }
+
+    /** IDs of archives without tags (same rule as the web UI's batch tagging). */
+    suspend fun untaggedIds(): List<String> = getJson(api("archives", "untagged").build())
+
+    /** 🔑 Installed metadata plugins. */
+    suspend fun metadataPlugins(): List<PluginInfo> = getJson(api("plugins", "metadata").build())
+
+    /**
+     * 🔑 Queues a run of plugin [namespace] on [arcid] and returns the Minion job id. The job only computes metadata
+     * (see [MinionJobDetail]); applying it is up to the caller.
+     */
+    suspend fun queuePlugin(namespace: String, arcid: String): Int {
+        val url = api("plugins", "queue")
+            .addQueryParameter("plugin", namespace)
+            .addQueryParameter("id", arcid)
+            .addQueryParameter("priority", "0")
+            .build()
+        val job = runCatching { json.decodeFromString<JobResponse>(send(url, "POST")).job }.getOrDefault(-1)
+        if (job < 0) throw LrrException.HttpError(200, "플러그인 작업을 만들지 못했습니다.")
+        return job
+    }
+
+    /** 🔑 Full job info including the result (plugin output). */
+    suspend fun minionJobDetail(jobId: Int): MinionJobDetail = getJson(api("minion", jobId.toString(), "detail").build())
+
+    /** 🔑 Queues regeneration of missing ([force] = false) or all thumbnails; returns the Minion job id. */
+    suspend fun regenThumbnails(force: Boolean): Int {
+        val body = send(api("regen_thumbs").addQueryParameter("force", force.toString()).build(), "POST")
+        val job = runCatching { json.decodeFromString<JobResponse>(body).job }.getOrDefault(-1)
+        if (job < 0) throw LrrException.HttpError(200, "썸네일 작업을 만들지 못했습니다.")
+        return job
+    }
+
+    /** 🔑 Discards the server's search cache. */
+    suspend fun clearSearchCache() { send(api("search", "cache").build(), "DELETE") }
+
+    /** Number of archives flagged NEW (`recordsFiltered` of a `newonly` search, one page). */
+    suspend fun newCount(): Int = search(SearchQuery(newOnly = true, groupTanks = false), start = 0).filtered
+
     suspend fun tankoubon(id: String): Pair<TankoubonFull, List<Archive>> {
         val resp: TankoubonFullResponse = getJson(api("tankoubons", id, "full").build())
         val tank = resp.result ?: throw LrrException.HttpError(200, "탄코본 정보가 비어 있습니다.")

@@ -1,6 +1,6 @@
 # 서버 스캔 · 정리 (콘텐츠 폴더 재스캔, 미태그 작품 자동 태깅, 썸네일 재생성)
 
-상태: **제안** (2026-12-16, 설계 세션) · 대상 버전: v0.1.11 후보
+상태: **구현 중** (2026-12-16, 설계 세션) · 대상 버전: v0.1.11 후보
 
 ## 1. 배경 — "아카이브 스캔"의 해석
 사용자 제안: "아카이브 스캔 기능". NAS에 파일을 넣는 사용자의 실제 작업 흐름에서 "스캔"이 뜻할 수 있는 것:
@@ -115,3 +115,19 @@ ScanState(
 - 재스캔 완료 판정(작품 수 3회 동일)은 근사치다. 큰 서버에서 "확인 중…"이 오래 갈 수 있어 상한 10분 후 "서버에서 계속 진행 중일 수 있음"으로 마무리.
 - 플러그인마다 one-shot 인자(`arg`)가 필요한 것이 있다(예: URL 지정). v1은 인자 없이 실행하고, 플러그인 설명에 인자 필요가 보이면 비활성. 인자 입력은 P2.
 - 보류: DB 정리(`/api/database/clean`), 앱 쪽 정밀 스캔, 페이지 치수 사전 스캔(§1 표).
+
+## 10. 구현 메모 (구현 에이전트, 2026-12-16) — 설계와 달라진 점과 이유
+API는 LANraragi `dev`의 `tools/openapi.yaml`·`Controller/Api/{Other,Minion,Shinobu}.pm`·`Utils/Minion.pm`·`Controller/Batch.pm`을 읽어 확인했다(TROUBLESHOOTING §J).
+- **태깅 결과는 서버가 저장하지 않는다.** `/api/plugins/queue`의 `run_plugin` 작업은 메타데이터를 계산만 하고(`use_plugin`), 웹 UI 일괄 태깅(`Batch.pm`)은
+  결과를 따로 `set_tags(append)`/`set_title`/`set_summary`한다. 그래서 앱이 `GET /api/minion/{job}/detail` 🔑로 `result.data.{new_tags,title,summary}`를 읽고,
+  새로 읽은 메타데이터에 태그를 **덧붙여** `PUT /api/archives/{id}/metadata`(덮어쓰기 API, 세 값 함께)로 쓴다. 작업 상태는 항상 `finished`이고 성패는 `result.success`.
+- 위 이유로 태깅 실행은 화면 표시와 무관하게 `AppGraph.scope`에서 끝까지 돈다(화면을 나가도 저장이 이어짐). 서버에 동시에 맡기는 작업은 3개(창),
+  "중지"는 새 작업을 맡기지 않고 이미 맡긴 것만 마저 저장한다. 작업 하나가 5분 넘게 안 끝나면 실패로 센다. 재스캔·썸네일 상태 폴링은 설계대로 화면이 STARTED일 때만(`repeatOnLifecycle`).
+- `POST /api/regen_thumbs`도 🔑(openapi `security: api_key`). 모든 쓰기 동작이 API 키 필요.
+- 재스캔 완료 판정: 작품 수가 바뀐 뒤 3회 연속 같으면 완료, 한 번도 안 바뀌면 10회(약 30초) 같을 때 "새 작품 없음"으로 완료, 상한 10분(`timedOut`).
+  변경 이유: 재스캔 시작이 늦으면 "3회 동일"만으로는 +0으로 일찍 끝나 버린다.
+- `trackingLost`(프로세스 재시작 후 안내)는 구현하지 않았다. 변경 이유: 상태를 디스크에 남겨야 하는데 얻는 것이 안내 한 줄뿐이다. 재시작 뒤에는 빈 상태로 보이고 서버 작업은 계속된다.
+- `LibraryRequest.Filter(newOnly)` 대신 `LibraryRequest.NewOnly`: 검색어·다른 필터를 비우고 정렬은 유지하며 **항상 보기 스택에 push**(뒤로 가기로 직전 보기 복귀).
+  변경 이유: 검색 중인 상태에 `newOnly`만 더하면 방금 들어온 작품이 안 보일 수 있다.
+- `oneshot_arg`가 있는 플러그인도 비활성하지 않는다(LANraragi에서 이 인자는 선택). 인자 없이 실행한다는 안내 한 줄을 보인다. 인자 입력은 여전히 P2.
+- 상태 클래스 이름: `Watcher`(Unknown/Unsupported/Status/Failed), `Rescan`, `TagRun`, `JobOp`(썸네일·캐시 공용).

@@ -233,4 +233,25 @@ class LibraryViewModelTest {
         )
         cases.forEach { (new, expected) -> assertEquals(new.toString(), expected, LibraryViewModel.isNavigational(q, new)) }
     }
+
+    @Test
+    fun `new-only request resets the search, keeps the sort, and Back returns to the search`() = runBlocking {
+        val vm = newVm()
+        loaded(vm, "a")
+        vm.setQuery(vm.state.value.query.copy(sortBy = "title"))
+        vm.onSearchTextChange("x")
+        vm.submitSearch()
+        loaded(vm, "r-x")
+        vm.applyRequest(LibraryRequest.NewOnly)
+        loaded(vm, "a")
+        val q = vm.state.value.query
+        assertTrue(q.newOnly)
+        assertEquals("", q.filter)
+        assertEquals("title", q.sortBy)
+        assertEquals("", vm.state.value.searchText)
+        assertEquals(2, vm.backStackSize)
+        assertTrue(vm.goBack())
+        assertEquals("x", vm.state.value.query.filter)
+        assertTrue(!vm.state.value.query.newOnly)
+    }
 }

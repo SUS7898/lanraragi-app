@@ -9,5 +9,5 @@
 | 문서 | 상태 |
 |---|---|
 | `2026-12-continue-reading-long-press.md` | 구현 중 |
-| `2026-12-server-scan.md` | 제안 |
+| `2026-12-server-scan.md` | 구현 중 |
 | `2026-12-library-back-stack.md` | 구현 중 |

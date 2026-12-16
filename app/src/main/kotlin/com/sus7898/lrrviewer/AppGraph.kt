@@ -15,6 +15,7 @@ import com.sus7898.lrrviewer.data.PageImageStore
 import com.sus7898.lrrviewer.data.PageInfoRepository
 import com.sus7898.lrrviewer.data.ReadingProgressRepository
 import com.sus7898.lrrviewer.data.SecureStore
+import com.sus7898.lrrviewer.data.ServerScanController
 import com.sus7898.lrrviewer.data.SettingsRepository
 import com.sus7898.lrrviewer.data.SingleFlightInterceptor
 import com.sus7898.lrrviewer.data.api.LrrApi
@@ -111,6 +112,9 @@ class AppGraph(private val app: Application) {
 
     /** App lock (biometric / screen lock) state; see AppLock and ui/lock/LockScreen. */
     val appLock = AppLock(settingsState)
+
+    /** Server rescan / tagging / thumbnails; kept here so progress survives leaving the screen. */
+    val serverScan = ServerScanController(api, settingsState, scope)
 
     /** A library change (tag search, ...) requested from another screen; the library consumes and clears it. */
     val pendingLibraryRequest = MutableStateFlow<LibraryRequest?>(null)

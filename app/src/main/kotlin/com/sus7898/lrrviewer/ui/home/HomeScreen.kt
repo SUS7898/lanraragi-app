@@ -40,6 +40,7 @@ fun HomeScreen(
     onOpenArchive: (String) -> Unit,
     onOpenReader: (String, Int) -> Unit,
     onOpenCategoryOrder: () -> Unit,
+    onOpenServerScan: () -> Unit,
 ) {
     var tab by rememberSaveable { mutableStateOf(HomeTab.LIBRARY) }
     val pendingRequest by graph.pendingLibraryRequest.collectAsStateWithLifecycle()
@@ -67,9 +68,9 @@ fun HomeScreen(
         Box(Modifier.padding(padding).fillMaxSize()) {
             tabStates.SaveableStateProvider(tab.name) {
                 when (tab) {
-                    HomeTab.LIBRARY -> LibraryScreen(graph = graph, onOpenArchive = onOpenArchive, onOpenReader = onOpenReader)
+                    HomeTab.LIBRARY -> LibraryScreen(graph = graph, onOpenArchive = onOpenArchive, onOpenReader = onOpenReader, onOpenServerScan = onOpenServerScan)
                     HomeTab.HISTORY -> HistoryScreen(graph = graph, onOpenArchive = onOpenArchive, onOpenReader = onOpenReader)
-                    HomeTab.SETTINGS -> SettingsScreen(graph = graph, onOpenCategoryOrder = onOpenCategoryOrder)
+                    HomeTab.SETTINGS -> SettingsScreen(graph = graph, onOpenCategoryOrder = onOpenCategoryOrder, onOpenServerScan = onOpenServerScan)
                 }
             }
         }

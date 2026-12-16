@@ -4,7 +4,9 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -131,6 +133,59 @@ data class MinionJob(
     @Serializable(with = LenientStringSerializer::class) val task: String = "",
     val error: String? = null,
 )
+
+/** `GET /api/shinobu` 🔑 — the file watcher. `is_alive` is 0/1. */
+@Serializable
+data class ShinobuStatus(
+    @Serializable(with = LenientBooleanSerializer::class) val is_alive: Boolean = false,
+    @Serializable(with = LenientIntSerializer::class) val pid: Int = 0,
+    @Serializable(with = LenientBooleanSerializer::class) val success: Boolean = false,
+)
+
+/** `GET /api/plugins/{type}` 🔑 row; unknown keys (icon, parameters, registry, …) are ignored. */
+@Serializable
+data class PluginInfo(
+    @Serializable(with = LenientStringSerializer::class) val namespace: String = "",
+    @Serializable(with = LenientStringSerializer::class) val name: String = "",
+    @Serializable(with = LenientStringSerializer::class) val description: String = "",
+    @Serializable(with = LenientStringSerializer::class) val author: String = "",
+    @Serializable(with = LenientStringSerializer::class) val version: String = "",
+    @Serializable(with = LenientStringSerializer::class) val type: String = "",
+    /** Description of the optional one-shot argument (e.g. a gallery URL); "" when the plugin takes none. */
+    @Serializable(with = LenientStringSerializer::class) val oneshot_arg: String = "",
+)
+
+/**
+ * `GET /api/minion/{job}/detail` 🔑 — the full Minion job, of which only the state and the result matter here.
+ * A plugin run (`run_plugin`) always ends `finished`; whether the plugin worked is in `result.success`
+ * and its output (`new_tags`, `title`, `summary`) in `result.data`. The server does **not** write those to the archive.
+ */
+@Serializable
+data class MinionJobDetail(
+    @Serializable(with = LenientStringSerializer::class) val state: String = "",
+    @Serializable(with = LenientStringSerializer::class) val task: String = "",
+    val result: JsonElement? = null,
+) {
+    private val resultObject: JsonObject? get() = result as? JsonObject
+    private val data: JsonObject? get() = resultObject?.get("data") as? JsonObject
+
+    private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.content
+
+    /** `result.success` (0/1, "1", true); false when absent. */
+    val pluginSucceeded: Boolean
+        get() = when (resultObject?.text("success")?.trim()?.lowercase()) {
+            "1", "true" -> pluginError == null
+            else -> false
+        }
+
+    val pluginError: String?
+        get() = resultObject?.text("error")?.takeIf { it.isNotBlank() } ?: data?.text("error")?.takeIf { it.isNotBlank() }
+
+    /** Tags the plugin found that the archive does not have yet ("" = none). */
+    val newTags: String get() = data?.text("new_tags").orEmpty().trim().trim(',').trim()
+    val newTitle: String? get() = data?.text("title")?.trim()?.takeIf { it.isNotEmpty() }
+    val newSummary: String? get() = data?.text("summary")
+}
 
 @Serializable
 data class Category(
