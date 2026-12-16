@@ -14,6 +14,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -47,8 +50,11 @@ class ServerScanController(
     sealed interface Rescan {
         data object Idle : Rescan
         data object Requesting : Rescan
-        /** Waiting for the archive count to settle; [latest] is the last count seen. */
-        data class Requested(val startedAt: Long, val before: Int, val latest: Int) : Rescan
+        /**
+         * Waiting for the archive count to settle; [latest] is the last count seen. [polledMs] = time spent polling (the
+         * timeout counts only that: polling pauses while the screen is away, and the scan may have finished meanwhile).
+         */
+        data class Requested(val startedAt: Long, val before: Int, val latest: Int, val polledMs: Long = 0) : Rescan
         /** [newCount]: archives flagged NEW afterwards (null when unknown). [timedOut]: gave up waiting, may still run. */
         data class Done(val before: Int, val after: Int, val newCount: Int?, val timedOut: Boolean = false) : Rescan
         data class Failed(val message: String) : Rescan
@@ -65,6 +71,8 @@ class ServerScanController(
         val running: Boolean = true,
         val stopRequested: Boolean = false,
         val lastError: String? = null,
+        /** Why the run ended early (wrong key, old server, network, server changed); null when it ran to the end or was stopped. */
+        val aborted: String? = null,
     ) {
         val finished: Int get() = done + failed
     }
@@ -104,10 +112,37 @@ class ServerScanController(
     /** Consecutive identical archive counts seen since a rescan request (rescan poll only). */
     private var sameCount = 0
 
+    /** A thumbnail job finished and the screen has not cleared the image memory cache for it yet ([takeThumbsDone]). */
+    @Volatile private var thumbsDoneUnseen = false
+
     /** Write actions need the API key (all of them are 🔑 on the server). */
     val hasKey: Boolean get() = settings.value.apiKey.isNotBlank()
 
-    fun consumeMessage() = _state.update { it.copy(message = null) }
+    init {
+        // Another server or key: stop a tagging run (its job ids and results belong to the old server) and forget everything.
+        scope.launch {
+            settings
+                .map { it.serverUrl to it.apiKey }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect {
+                    tagJob?.cancel()
+                    tagJob = null
+                    sameCount = 0
+                    _state.value = ScanState()
+                }
+        }
+    }
+
+    /** Clears the snackbar line; with [shown], only when it is still that line (a newer one stays). */
+    fun consumeMessage(shown: String? = null) = _state.update { if (shown == null || it.message == shown) it.copy(message = null) else it }
+
+    /** True once per finished thumbnail job: the screen clears the decoded covers then, not on every visit. */
+    fun takeThumbsDone(): Boolean {
+        val v = thumbsDoneUnseen
+        thumbsDoneUnseen = false
+        return v
+    }
 
     // ------------------------------------------------------------------ status
 
@@ -148,7 +183,8 @@ class ServerScanController(
 
     private suspend fun countUntagged() {
         val r = attempt { api.untaggedIds() }
-        _state.update { s -> s.copy(untagged = r.getOrNull() ?: s.untagged, untaggedError = r.exceptionOrNull()?.userMessage()) }
+        // On failure the old list is dropped: it may belong to another server, and tagging must not run on a stale list.
+        _state.update { s -> s.copy(untagged = r.getOrNull(), untaggedError = r.exceptionOrNull()?.userMessage()) }
     }
 
     fun recountUntagged() {
@@ -196,17 +232,19 @@ class ServerScanController(
         val ids = _state.value.untagged ?: return
         if (!hasKey || ids.isEmpty() || tagJob?.isActive == true) return
         _state.update { it.copy(tagRun = TagRun(plugin = namespace, total = ids.size)) }
-        tagJob = scope.launch { runTagging(namespace, ids) }
+        val serverUrl = settings.value.serverUrl
+        tagJob = scope.launch { runTagging(namespace, ids, serverUrl) }
     }
 
     fun stopTagging() {
         _state.update { s -> s.copy(tagRun = s.tagRun?.copy(stopRequested = true)) }
     }
 
-    private suspend fun runTagging(namespace: String, ids: List<String>) {
+    private suspend fun runTagging(namespace: String, ids: List<String>, serverUrl: String) {
         val pending = ArrayDeque(ids)
         // arcid -> (job id, queued at)
         val active = LinkedHashMap<String, Pair<Int, Long>>()
+        var queueFailuresInARow = 0
         fun record(ok: Boolean, changed: Boolean = false, error: String? = null) = _state.update { s ->
             val run = s.tagRun ?: return@update s
             s.copy(
@@ -218,23 +256,40 @@ class ServerScanController(
                 ),
             )
         }
+        /** Ends the run early: no more queueing; archives not yet queued are left alone (not counted as failed). */
+        fun abort(reason: String) {
+            pending.clear()
+            _state.update { s -> s.copy(tagRun = s.tagRun?.copy(stopRequested = true, aborted = reason, lastError = reason)) }
+        }
         try {
             while (true) {
+                // Another server (or key) now: nothing of this run may be written there (the controller also cancels us).
+                if (settings.value.serverUrl != serverUrl) {
+                    abort("서버 설정이 바뀌어 중단했습니다")
+                    break
+                }
                 while (_state.value.tagRun?.stopRequested != true && active.size < TAG_WINDOW && pending.isNotEmpty()) {
                     val id = pending.removeAt(0)
                     try {
                         active[id] = api.queuePlugin(namespace, id) to now()
+                        queueFailuresInARow = 0
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        if (e.isMissingEndpoint()) {
-                            // Old server without /api/plugins/queue: nothing else will work either.
-                            _state.update { it.copy(taggingSupported = false) }
-                            record(false, error = "이 서버 버전은 플러그인 큐를 지원하지 않습니다")
-                            repeat(pending.size) { record(false) }
-                            pending.clear()
-                        } else {
-                            record(false, error = e.userMessage())
+                        when {
+                            e.isMissingEndpoint() -> {
+                                // Old server without /api/plugins/queue: nothing else will work either.
+                                _state.update { it.copy(taggingSupported = false) }
+                                abort("이 서버 버전은 플러그인 큐를 지원하지 않습니다")
+                            }
+                            // Wrong key: every other archive would fail the same way.
+                            e is LrrException.Unauthorized -> abort(e.userMessage())
+                            else -> {
+                                queueFailuresInARow++
+                                // Network gone / server down: stop instead of failing thousands of archives against the NAS.
+                                if (queueFailuresInARow >= MAX_QUEUE_FAILURES) abort("연속 ${queueFailuresInARow}번 실패해 중단했습니다: ${e.userMessage()}")
+                                else record(false, error = e.userMessage())
+                            }
                         }
                     }
                 }
@@ -252,10 +307,12 @@ class ServerScanController(
                     when {
                         detail != null && detail.state == "finished" -> {
                             active.remove(id)
-                            if (!detail.pluginSucceeded) {
-                                record(false, error = detail.pluginError ?: "플러그인 실패")
-                            } else {
-                                try {
+                            when {
+                                // Job ids are per server: never write a result that is not this archive's plugin run.
+                                !detail.isPluginRunFor(id) -> record(false, error = "다른 작업의 결과라 저장하지 않았습니다")
+                                !detail.pluginSucceeded -> record(false, error = detail.pluginError ?: "플러그인 실패")
+                                settings.value.serverUrl != serverUrl -> abort("서버 설정이 바뀌어 중단했습니다")
+                                else -> try {
                                     record(true, changed = applyPluginResult(id, detail.newTags, detail.newTitle, detail.newSummary))
                                 } catch (e: CancellationException) {
                                     throw e
@@ -278,7 +335,7 @@ class ServerScanController(
         } finally {
             _state.update { s -> s.copy(tagRun = s.tagRun?.copy(running = false)) }
         }
-        countUntagged()
+        if (settings.value.serverUrl == serverUrl) countUntagged()
     }
 
     /**
@@ -287,11 +344,12 @@ class ServerScanController(
      * something changed.
      */
     private suspend fun applyPluginResult(arcid: String, newTags: String, newTitle: String?, newSummary: String?): Boolean {
-        if (newTags.isBlank() && newTitle == null && newSummary == null) return false
+        if (newTags.isBlank() && newTitle == null && newSummary.isNullOrBlank()) return false
         val fresh = api.metadata(arcid)
         val tags = listOf(fresh.tags.orEmpty().trim().trim(','), newTags).filter { it.isNotBlank() }.joinToString(", ")
         val title = newTitle ?: fresh.title
-        val summary = newSummary ?: fresh.summary.orEmpty()
+        // A blank summary from a plugin must not blank the existing one.
+        val summary = newSummary?.takeIf { it.isNotBlank() } ?: fresh.summary.orEmpty()
         if (tags == fresh.tags.orEmpty() && title == fresh.title && summary == fresh.summary.orEmpty()) return false
         api.updateMetadata(arcid, title, tags, summary)
         return true
@@ -346,17 +404,22 @@ class ServerScanController(
     private suspend fun pollRescanOnce() {
         val r = _state.value.rescan as? Rescan.Requested ?: return
         val count = attempt { api.info() }.getOrNull()?.total_archives
+        val polled = r.polledMs + rescanIntervalMs
         if (count == null) {
-            if (now() - r.startedAt > rescanTimeoutMs) finishRescan(r, r.latest, timedOut = true)
+            val next = r.copy(polledMs = polled)
+            _state.update { s -> if (s.rescan == r) s.copy(rescan = next) else s }
+            if (polled > rescanTimeoutMs) finishRescan(next, r.latest, timedOut = true)
             return
         }
         sameCount = if (count == r.latest) sameCount + 1 else 1
-        _state.update { s -> if (s.rescan == r) s.copy(rescan = r.copy(latest = count)) else s }
-        // Settled: the count grew and then stayed the same for 3 polls; or it never moved for 10 polls (no new files).
+        val next = r.copy(latest = count, polledMs = polled)
+        _state.update { s -> if (s.rescan == r) s.copy(rescan = next) else s }
+        // Settled (checked before the timeout): the count grew and then stayed the same for 3 polls; or it never moved for
+        // 10 polls (no new files).
         val settled = (count != r.before && sameCount >= 3) || (count == r.before && sameCount >= 10)
         when {
-            settled -> finishRescan(r, count, timedOut = false)
-            now() - r.startedAt > rescanTimeoutMs -> finishRescan(r, count, timedOut = true)
+            settled -> finishRescan(next, count, timedOut = false)
+            polled > rescanTimeoutMs -> finishRescan(next, count, timedOut = true)
         }
     }
 
@@ -365,7 +428,8 @@ class ServerScanController(
         val newCount = attempt { api.newCount() }.getOrNull()
         val info = attempt { api.info() }.getOrNull()
         _state.update { s ->
-            s.copy(rescan = Rescan.Done(r.before, after, newCount, timedOut), info = info ?: s.info)
+            // Not when the state was reset meanwhile (server changed).
+            if (s.rescan !is Rescan.Requested) s else s.copy(rescan = Rescan.Done(r.before, after, newCount, timedOut), info = info ?: s.info)
         }
         countUntagged()
     }
@@ -374,7 +438,7 @@ class ServerScanController(
         val t = _state.value.thumbs as? JobOp.Running ?: return
         val job = attempt { api.minionJob(t.jobId) }.getOrNull() ?: return
         val next = when (job.state) {
-            "finished" -> JobOp.Done
+            "finished" -> JobOp.Done.also { thumbsDoneUnseen = true }
             "failed" -> JobOp.Failed(job.error?.takeIf { it.isNotBlank() } ?: "작업 실패")
             else -> t.copy(state = job.state)
         }
@@ -397,5 +461,8 @@ class ServerScanController(
     private companion object {
         /** Plugin jobs in flight on the server at once. */
         const val TAG_WINDOW = 3
+
+        /** Queue requests failing in a row (network, server down) before the run ends. */
+        const val MAX_QUEUE_FAILURES = 3
     }
 }

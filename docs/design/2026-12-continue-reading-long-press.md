@@ -89,3 +89,10 @@
 - 햅틱: `combinedClickable`이 길게 누르기 햅틱을 스스로 낸다(Compose Foundation 1.8+, 서재 카드와 같은 방식). 따로 `performHapticFeedback`을 부르지 않는다(이중 진동 방지).
 - `AppGraph` 변경 없음: `HistoryViewModel`은 화면에서 `graph.api/progress/favorites/settingsState`를 받아 만든다(기존 VM 생성 방식).
 - `LibraryViewModel`의 `setRating/toggleNew/toggleFavorite/busyId`는 제거하고 `quick`(컨트롤러)으로 옮겼다. 컨트롤러의 편집 결과는 콜백으로 서재 카드에 반영.
+
+### 10a. 검토 반영 (2026-12-16)
+- **서버 진행률은 스낵바가 실행 취소 없이 끝난 뒤에 보낸다.** 전에는 완독 표시와 함께 `PUT progress`를 보내서, 실행 취소 후 리더가 max(로컬, 서버)로
+  마지막 쪽에서 열렸다. 지금은 `PendingCompletion`을 들고 있다가 `consumeNotice(id)`에서(실행 취소가 아니면) 보낸다. 앞선 완독 표시의 스낵바가
+  새 알림으로 밀려나면 그 시점에 확정한다. 화면(ViewModel)이 통째로 사라지면 서버에는 안 보내질 수 있다(로컬은 완독 상태 유지).
+- 알림 소비는 호스트의 `finally`에서 **id가 같을 때만**. 스낵바가 컴포지션을 떠나며 취소돼도 소비되고, 그 뒤의 `undo(id)`는 무시된다(리더에서 그사이 읽은 진행률을 덮어쓰지 않음).
+- 컨트롤러의 `runCatching`을 취소를 다시 던지는 `attempt`로 교체.

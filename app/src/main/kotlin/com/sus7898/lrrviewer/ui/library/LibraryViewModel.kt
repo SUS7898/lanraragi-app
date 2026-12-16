@@ -110,7 +110,10 @@ class LibraryViewModel(
 
     /** Long-press quick sheet (cards, continue-reading row); its edits update the card in place. */
     val quick = ArchiveQuickController(viewModelScope, api, favorites, progress, settings) { fresh ->
-        _state.update { s -> s.copy(items = s.items.map { if (it.arcid == fresh.arcid) fresh else it }) }
+        val swap = { items: List<Archive> -> items.map { if (it.arcid == fresh.arcid) fresh else it } }
+        _state.update { s -> s.copy(items = swap(s.items)) }
+        // Saved views too, so Back does not bring back old stars / NEW badges.
+        for (i in backStack.indices) backStack[i] = backStack[i].copy(items = swap(backStack[i].items))
     }
 
     init {
@@ -238,16 +241,21 @@ class LibraryViewModel(
 
     private fun pushCurrentView() {
         val s = _state.value
+        // Memory: a saved view keeps only what is needed around its scroll position; the rest is paged in again after
+        // Back (loadMore from nextStart = kept rows, a lower bound of the raw offset; duplicates are dropped by arcid).
+        // A rating-filtered view is one full fetch (start=-1) that loadMore cannot continue, so it is kept whole.
+        val keep = scrollIndex.coerceAtLeast(0) + KEEP_AFTER_SCROLL
+        val trim = !s.query.hasRatingFilter && s.items.size > keep
         backStack.addLast(
             LibraryView(
                 query = s.query,
                 searchText = s.query.filter, // what the shown results were searched with, not half-typed text
-                items = s.items,
+                items = if (trim) s.items.take(keep) else s.items,
                 filtered = s.filtered,
                 total = s.total,
-                skipped = s.skipped,
-                endReached = s.endReached,
-                nextStart = nextStart,
+                skipped = if (trim) 0 else s.skipped,
+                endReached = if (trim) false else s.endReached,
+                nextStart = if (trim) keep else nextStart,
                 firstVisibleIndex = scrollIndex,
                 firstVisibleOffset = scrollOffset,
                 complete = !s.loading && !s.refreshing && s.error == null,
@@ -374,6 +382,9 @@ class LibraryViewModel(
 
     companion object {
         const val MAX_BACK_STACK = 10
+
+        /** Items a saved view keeps beyond its first visible one ([pushCurrentView]). */
+        const val KEEP_AFTER_SCROLL = 200
 
         /**
          * True when going from [old] to [new] is a "move" to another result set that Back should undo: a different search,

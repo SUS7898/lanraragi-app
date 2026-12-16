@@ -293,11 +293,12 @@ class H(BaseHTTPRequestHandler):
             if pj is None:
                 return self._json({"error": "No job with this ID."}, 404)
             pj["polls"] += 1
+            base = {"task": "run_plugin", "args": ["mockmeta", pj["arc"], None]}  # the app checks args[1] == arcid
             if pj["polls"] < 2:
-                return self._json({"state": "active", "task": "run_plugin", "result": None})
+                return self._json({**base, "state": "active", "result": None})
             if pj["fail"]:
-                return self._json({"state": "finished", "task": "run_plugin", "result": {"type": "metadata", "success": 0, "error": "mock: no match", "data": {"error": "mock: no match"}}})
-            return self._json({"state": "finished", "task": "run_plugin", "result": {"type": "metadata", "success": 1, "error": None, "data": {"new_tags": " mock:tagged"}}})
+                return self._json({**base, "state": "finished", "result": {"type": "metadata", "success": 0, "error": "mock: no match", "data": {"error": "mock: no match"}}})
+            return self._json({**base, "state": "finished", "result": {"type": "metadata", "success": 1, "error": None, "data": {"new_tags": " mock:tagged"}}})
         if p[:1] == ["minion"]:
             job = JOBS.get(p[1])
             if job and time.time() - job > 2:

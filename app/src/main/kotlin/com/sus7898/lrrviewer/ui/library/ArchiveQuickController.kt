@@ -63,8 +63,14 @@ class ArchiveQuickController(
     private var loadJob: Job? = null
     private var watchJob: Job? = null
 
-    /** Previous history row of the last "완독으로 표시", for [undo]. */
-    private var undoRow: ReadingProgress? = null
+    /**
+     * The last "완독으로 표시" while its snackbar is up: [previous] for [undo], and the server progress to send once the
+     * snackbar ends without undo ([consumeNotice]). Sending it earlier would make the reader reopen an undone book at the
+     * last page (the start page is max(local, server)).
+     */
+    private data class PendingCompletion(val noticeId: Long, val arcid: String, val previous: ReadingProgress, val pageCount: Int)
+
+    private var pending: PendingCompletion? = null
 
     private var serverTracksProgress: Boolean? = null
 
@@ -149,7 +155,7 @@ class ArchiveQuickController(
             try {
                 block(s)
                 if (reload) {
-                    val fresh = runCatching { api.metadata(s.arcid) }.getOrNull()
+                    val fresh = attempt { api.metadata(s.arcid) }
                     if (fresh != null) {
                         synchronized(cache) { if (cache.containsKey(s.arcid)) cache[s.arcid] = fresh }
                         updateIfOpen(s.arcid) { it.copy(archive = fresh) }
@@ -178,12 +184,16 @@ class ArchiveQuickController(
     // ------------------------------------------------------------------ local history actions
 
     /**
-     * Moves the history row to its last page so it leaves the continue-reading row; with "서버에 읽기 진행률 저장" on and a
-     * server that tracks progress, the server progress goes to the last page too (never undone: server progress only moves forward).
+     * Moves the history row to its last page so it leaves the continue-reading row. The snackbar offers "실행 취소"; when it
+     * ends without undo and "서버에 읽기 진행률 저장" is on for a server that tracks progress, the server progress goes to the
+     * last page too (never undone afterwards: server progress only moves forward).
      */
     fun markCompleted() {
         val s = _state.value ?: return
         val row = s.progress ?: return
+        // An earlier completion whose snackbar is being replaced: it is final now.
+        pending?.let { commitServerProgress(it) }
+        pending = null
         scope.launch {
             try {
                 val previous = progress.markCompleted(row.arcid, s.archive?.pagecount)
@@ -191,12 +201,10 @@ class ArchiveQuickController(
                     _notice.value = Notice("페이지 수를 몰라 완독으로 표시하지 못했습니다.")
                     return@launch
                 }
-                undoRow = previous
-                _notice.value = Notice("완독으로 표시함", undoable = true)
                 val count = previous.pageCount.takeIf { it > 0 } ?: s.archive?.pagecount ?: 0
-                if (count > 0 && settings.value.syncProgress && tracksProgress()) {
-                    runCatching { api.updateProgress(row.arcid, count) }
-                }
+                val notice = Notice("완독으로 표시함", undoable = true)
+                pending = PendingCompletion(notice.id, row.arcid, previous, count)
+                _notice.value = notice
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -205,18 +213,25 @@ class ArchiveQuickController(
         }
     }
 
-    /** "실행 취소" of the last [markCompleted] (local history only). */
-    fun undo() {
-        val previous = undoRow ?: return
-        undoRow = null
+    /** "실행 취소" from the snackbar of notice [noticeId]: restores the local row; the server was never told. */
+    fun undo(noticeId: Long) {
+        val p = pending?.takeIf { it.noticeId == noticeId } ?: return
+        pending = null
         scope.launch {
             try {
-                progress.restore(previous)
+                progress.restore(p.previous)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _notice.value = Notice("되돌리지 못했습니다: ${e.userMessage()}")
             }
+        }
+    }
+
+    private fun commitServerProgress(p: PendingCompletion) {
+        if (p.pageCount <= 0 || !settings.value.syncProgress) return
+        scope.launch {
+            if (tracksProgress()) attempt { api.updateProgress(p.arcid, p.pageCount) }
         }
     }
 
@@ -236,12 +251,29 @@ class ArchiveQuickController(
         }
     }
 
-    fun consumeNotice() {
-        _notice.value = null
+    /**
+     * The snackbar of notice [noticeId] is gone — shown to the end, undone, or cancelled because the screen left. Called
+     * from a `finally`, so the same line never comes back on return. Undo is no longer possible after this; a completion
+     * that was not undone is now sent to the server.
+     */
+    fun consumeNotice(noticeId: Long) {
+        _notice.update { if (it?.id == noticeId) null else it }
+        val p = pending?.takeIf { it.noticeId == noticeId } ?: return
+        pending = null
+        commitServerProgress(p)
     }
 
     private suspend fun tracksProgress(): Boolean =
-        serverTracksProgress ?: runCatching { api.info().server_tracks_progress }.getOrNull()?.also { serverTracksProgress = it } ?: false
+        serverTracksProgress ?: attempt { api.info().server_tracks_progress }?.also { serverTracksProgress = it } ?: false
+
+    /** Like runCatching(...).getOrNull() but never swallows cancellation. */
+    private suspend fun <T> attempt(block: suspend () -> T): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    }
 
     private companion object {
         const val CACHE_SIZE = 50

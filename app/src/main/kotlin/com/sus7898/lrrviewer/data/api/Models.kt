@@ -164,8 +164,16 @@ data class PluginInfo(
 data class MinionJobDetail(
     @Serializable(with = LenientStringSerializer::class) val state: String = "",
     @Serializable(with = LenientStringSerializer::class) val task: String = "",
+    /** Job arguments; for `run_plugin`: [namespace, arcid, one-shot arg]. */
+    val args: List<JsonElement> = emptyList(),
     val result: JsonElement? = null,
 ) {
+    /** Argument [i] as text, or null. */
+    fun arg(i: Int): String? = (args.getOrNull(i) as? JsonPrimitive)?.takeUnless { it is JsonNull }?.content
+
+    /** True when this is the plugin run of [arcid] (guards against applying another job's result). */
+    fun isPluginRunFor(arcid: String): Boolean = task == "run_plugin" && arg(1) == arcid
+
     private val resultObject: JsonObject? get() = result as? JsonObject
     private val data: JsonObject? get() = resultObject?.get("data") as? JsonObject
 

@@ -8,10 +8,10 @@ from smoke import find, healthy, key, nodes, ok, shell, size, tap, tap_xy, to_li
 from ui import clear_logs, shot
 
 
-def scroll_to(text, tries=8):
+def scroll_to(text, tries=8, exact=False):
     w, h = size()
     for _ in range(tries):
-        n = find(text)
+        n = find(text, exact=exact)
         if n:
             return n
         shell(f"input swipe {w // 2} {int(h * 0.8)} {w // 2} {int(h * 0.35)} 300")
@@ -83,10 +83,12 @@ def scan():
         return
     n = scroll_to("미태그 3권")
     ok("3 untagged after rescan", n is not None)
-    run = scroll_to("실행")
+    # exact: "실행" alone (the hint and watcher lines contain it as a substring, e.g. "실행 중 (PID …)").
+    run = scroll_to("실행", exact=True)
+    ok("tagging run button", run is not None)
     if run:
         tap_xy(run["x"], run["y"], 1.2)
-        tap("실행", wait=1.5, exact=True)  # dialog button
+        ok("tagging confirmed", tap("실행", wait=1.5, exact=True))  # dialog button
     fin = None
     for _ in range(30):
         fin = find("3 / 3 완료")
@@ -97,7 +99,7 @@ def scan():
     shot("scan_tagging_done")
 
     for name in ("없는 것만", "비우기"):
-        n = scroll_to(name)
+        n = scroll_to(name, exact=True)
         if n:
             tap_xy(n["x"], n["y"], 1.2)
             tap("실행", wait=3.0, exact=True)

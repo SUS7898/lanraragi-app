@@ -163,17 +163,20 @@ fun ArchiveQuickSheetHost(
     val fav by favorites.state.collectAsStateWithLifecycle()
     val notice by quick.notice.collectAsStateWithLifecycle()
 
-    // Consumed only after the snackbar is gone: clearing it first would change the key and cancel this effect
-    // (and with it the "실행 취소" button) at once.
+    // Consumed in finally, whatever ends the snackbar (timeout, action, or this host leaving composition): otherwise a
+    // cancelled "실행 취소" would come back later and could undo progress read in the meantime.
     LaunchedEffect(notice) {
         val n = notice ?: return@LaunchedEffect
-        val result = snackbar.showSnackbar(
-            message = n.text,
-            actionLabel = if (n.undoable) "실행 취소" else null,
-            duration = SnackbarDuration.Short,
-        )
-        if (result == SnackbarResult.ActionPerformed && n.undoable) quick.undo()
-        quick.consumeNotice()
+        try {
+            val result = snackbar.showSnackbar(
+                message = n.text,
+                actionLabel = if (n.undoable) "실행 취소" else null,
+                duration = SnackbarDuration.Short,
+            )
+            if (result == SnackbarResult.ActionPerformed && n.undoable) quick.undo(n.id)
+        } finally {
+            quick.consumeNotice(n.id)
+        }
     }
 
     val s = state ?: return

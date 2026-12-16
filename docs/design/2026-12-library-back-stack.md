@@ -77,3 +77,10 @@ fun goBack(): Boolean               // pop 성공 여부. 실패면 호출자가
   스택에 남은 이전 보기(검색 전 자리)로 가는 편이 기대와 맞다.
 - `pendingLibraryRequest`(sealed `LibraryRequest`)는 이 커밋에서 `Search`만으로 도입하고, `Filter(newOnly)`는 서버 스캔 커밋에서 추가한다.
 - `ArrayDeque.removeFirst()` 대신 `removeAt(0)`(compileSdk 35에서 `List.removeFirst` NewApi 린트 회피, TROUBLESHOOTING §K-1).
+
+### 8a. 검토 반영 (2026-12-16)
+- 메모리: 저장하는 보기는 항목을 `첫 보이는 index + 200`까지만 남긴다(평점 필터 보기는 한 번에 전체를 받으므로 제외). 잘린 보기는 `nextStart = 남긴 수`,
+  `endReached = false`라 복원 뒤 스크롤하면 `loadMore`가 이어 받는다(남긴 수는 원본 오프셋의 하한, 겹친 항목은 arcid로 제거).
+- 빠른 메뉴로 바꾼 별점·NEW는 저장된 보기의 항목에도 반영(뒤로 가기로 옛 배지가 돌아오지 않음).
+- 헤더 보정: 기록을 `AppGraph.recentHistory`(앱 수명 `stateIn`, 처음엔 null)로 읽어 탭 전환·복귀 첫 프레임부터 이어 읽기 줄이 있다. 기록이 아직 null이면
+  스크롤 저장·복원을 하지 않는다(헤더 유무를 모르는 상태에서 1칸 어긋나는 것 방지).

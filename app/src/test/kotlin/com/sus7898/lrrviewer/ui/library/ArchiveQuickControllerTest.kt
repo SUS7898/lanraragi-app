@@ -143,46 +143,83 @@ class ArchiveQuickControllerTest {
         assertEquals("F", s.title)
     }
 
-    @Test
-    fun `mark completed with server tracking moves server progress to the last page, undo restores locally`() = runBlocking {
+    private fun progressPuts() = seen().count { it.startsWith("PUT /api/archives/x/progress/") }
+
+    private suspend fun completeX(c: ArchiveQuickController): ArchiveQuickController.Notice {
         progress.record("x", "X", 4, 20)
-        val c = controller()
         c.open("x", row = progress.get("x")!!)
         withTimeout(5_000) { c.state.first { it?.archive != null } }
         c.markCompleted()
-        waitFor("PUT progress/20") { "PUT /api/archives/x/progress/20" in seen() }
-        val done = progress.get("x")!!
-        assertEquals(19, done.page)
-        assertTrue(done.isCompleted)
-        assertEquals("완독으로 표시함", c.notice.value?.text)
-        assertTrue(c.notice.value!!.undoable)
-
-        c.undo()
-        waitFor("restored") { runBlocking { progress.get("x") }?.page == 4 }
-        assertEquals(1, seen().count { it.startsWith("PUT /api/archives/x/progress/") }) // server progress is not undone
+        return withTimeout(5_000) { c.notice.first { it?.undoable == true }!! }
     }
 
     @Test
-    fun `mark completed without server tracking stays local`() = runBlocking {
-        tracksProgress = false
-        progress.record("x", "X", 4, 20)
+    fun `mark completed sends server progress only after the snackbar ends without undo`() = runBlocking<Unit> {
         val c = controller()
-        c.open("x", row = progress.get("x")!!)
-        c.markCompleted()
+        val n = completeX(c)
+        assertEquals("완독으로 표시함", n.text)
+        val done = progress.get("x")!!
+        assertEquals(19, done.page)
+        assertTrue(done.isCompleted)
+        delay(200)
+        assertEquals(0, progressPuts()) // not while undo is still possible
+        c.consumeNotice(n.id)
+        waitFor("PUT progress/20") { "PUT /api/archives/x/progress/20" in seen() }
+        assertNull(c.notice.value)
+    }
+
+    @Test
+    fun `undo restores locally and the server is never told`() = runBlocking<Unit> {
+        val c = controller()
+        val n = completeX(c)
+        c.undo(n.id)
+        c.consumeNotice(n.id) // the host's finally
+        waitFor("restored") { runBlocking { progress.get("x") }?.page == 4 }
+        delay(200)
+        assertEquals(0, progressPuts())
+    }
+
+    @Test
+    fun `a cancelled snackbar is consumed: no undo afterwards, no second showing`() = runBlocking<Unit> {
+        val c = controller()
+        val n = completeX(c)
+        c.consumeNotice(n.id) // host left composition mid-snackbar
+        assertNull(c.notice.value)
+        progress.record("x", "X", 0, 20) // read again in the reader meanwhile
+        c.undo(n.id) // a stale undo must not overwrite that
+        delay(200)
+        assertEquals(0, progress.get("x")!!.page)
+        waitFor("completion committed") { progressPuts() == 1 }
+    }
+
+    @Test
+    fun `consuming an older notice keeps the newer one`() = runBlocking<Unit> {
+        val c = controller()
+        val n = completeX(c)
+        c.removeProgress()
+        val newer = withTimeout(5_000) { c.notice.first { it != null && it.id != n.id }!! }
+        c.consumeNotice(n.id)
+        assertEquals(newer, c.notice.value)
+    }
+
+    @Test
+    fun `mark completed without server tracking stays local`() = runBlocking<Unit> {
+        tracksProgress = false
+        val c = controller()
+        val n = completeX(c)
+        c.consumeNotice(n.id)
         waitFor("info read") { "GET /api/info" in seen() }
         delay(200)
-        assertTrue(seen().none { it.startsWith("PUT /api/archives/x/progress/") })
+        assertEquals(0, progressPuts())
         assertTrue(progress.get("x")!!.isCompleted)
     }
 
     @Test
-    fun `mark completed with the setting off never asks the server`() = runBlocking {
+    fun `mark completed with the setting off never asks the server`() = runBlocking<Unit> {
         settings.value = settings.value.copy(syncProgress = false)
-        progress.record("x", "X", 4, 20)
         val c = controller()
-        c.open("x", row = progress.get("x")!!)
-        c.markCompleted()
-        waitFor("completed") { runBlocking { progress.get("x") }!!.isCompleted }
+        val n = completeX(c)
+        c.consumeNotice(n.id)
         delay(200)
         assertTrue(seen().none { it.startsWith("PUT /api/archives/x/progress/") || it == "GET /api/info" })
     }

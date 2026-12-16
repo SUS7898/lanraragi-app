@@ -50,10 +50,18 @@ class LibraryViewModelTest {
                         val category = url.queryParameter("category").orEmpty()
                         searchStarts += start
                         searchFilters += filter
+                        if (filter == "big") {
+                            // 600 results, 300 per page.
+                            val from = start.toInt()
+                            val rows = (from until minOf(from + 300, 600)).joinToString(",") { """{"arcid":"b$it"}""" }
+                            return MockResponse().setBody("""{"data":[$rows],"recordsFiltered":600,"recordsTotal":600}""")
+                        }
                         if (filter.isNotEmpty() || category.isNotEmpty()) {
                             // Another result set: one row named after the filter / category.
                             val id = "r-" + filter.ifEmpty { category }
-                            return MockResponse().setBody("""{"data":[{"arcid":"$id"}],"recordsFiltered":1,"recordsTotal":5}""")
+                            val response = MockResponse().setBody("""{"data":[{"arcid":"$id"}],"recordsFiltered":1,"recordsTotal":5}""")
+                            if (filter == "slow") response.setBodyDelay(600, java.util.concurrent.TimeUnit.MILLISECONDS)
+                            return response
                         }
                         // Page 1: 3 raw rows, one malformed (no arcid) -> 2 decoded + 1 skipped. Page 2: 2 rows.
                         val data = if (start == "0") """[{"arcid":"a"},{"title":"broken"},{"arcid":"b"}]""" else """[{"arcid":"c"},{"arcid":"d"}]"""
@@ -253,5 +261,70 @@ class LibraryViewModelTest {
         assertTrue(vm.goBack())
         assertEquals("x", vm.state.value.query.filter)
         assertTrue(!vm.state.value.query.newOnly)
+    }
+
+    // ------------------------------------------------------------------ review fixes
+
+    @Test
+    fun `a late page of the left view does not overwrite the restored one`() = runBlocking<Unit> {
+        val vm = newVm()
+        loaded(vm, "a")
+        vm.onSearchTextChange("slow")
+        vm.submitSearch() // response takes 600 ms
+        assertTrue(vm.goBack())
+        assertEquals("a", vm.state.value.items.first().arcid)
+        kotlinx.coroutines.delay(1_000)
+        assertEquals("", vm.state.value.query.filter)
+        assertEquals("a", vm.state.value.items.first().arcid)
+        assertTrue(!vm.state.value.loading && !vm.state.value.refreshing)
+    }
+
+    @Test
+    fun `restoring a view left while loading refreshes it`() = runBlocking<Unit> {
+        val vm = newVm()
+        loaded(vm, "a")
+        vm.onSearchTextChange("slow")
+        vm.submitSearch() // still loading when the next search leaves it
+        vm.onSearchTextChange("y")
+        vm.submitSearch()
+        loaded(vm, "r-y")
+        assertTrue(vm.goBack())
+        assertEquals("slow", vm.state.value.query.filter)
+        loaded(vm, "r-slow") // fetched again: the saved items did not belong to that query yet
+    }
+
+    @Test
+    fun `changing server or key clears the view stack`() = runBlocking<Unit> {
+        val vm = newVm()
+        loaded(vm, "a")
+        vm.onSearchTextChange("x")
+        vm.submitSearch()
+        loaded(vm, "r-x")
+        assertTrue(vm.state.value.canGoBack)
+        settings.value = settings.value.copy(apiKey = "another")
+        withTimeout(10_000) { vm.state.first { !it.canGoBack } }
+        assertEquals(0, vm.backStackSize)
+        assertTrue(!vm.goBack())
+    }
+
+    @Test
+    fun `a saved view keeps items up to scroll + 200 and pages the rest in again`() = runBlocking<Unit> {
+        val vm = newVm()
+        vm.onSearchTextChange("big")
+        vm.submitSearch()
+        loaded(vm, "b0")
+        assertEquals(300, vm.state.value.items.size)
+        vm.snapshotScroll(10, 0)
+        vm.onSearchTextChange("x")
+        vm.submitSearch()
+        loaded(vm, "r-x")
+        assertTrue(vm.goBack())
+        val s = vm.state.value
+        assertEquals(10 + LibraryViewModel.KEEP_AFTER_SCROLL, s.items.size)
+        assertTrue(!s.endReached)
+        vm.loadMore()
+        withTimeout(10_000) { vm.state.first { it.items.size == 510 } }
+        assertTrue("210" in searchStarts)
+        assertEquals(510, vm.state.value.items.map { it.arcid }.distinct().size)
     }
 }

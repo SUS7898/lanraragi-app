@@ -76,8 +76,10 @@ fun LibraryScreen(
     val sortedCategories = remember(state.categories, settings.categorySort, manualOrder) {
         sortCategories(state.categories, settings.categorySort, manualOrder)
     }
-    val history by graph.progress.recent.collectAsStateWithLifecycle(initialValue = emptyList())
-    val continueReading = remember(history) { history.filter { !it.isCompleted }.take(12) }
+    val historyOrNull by graph.recentHistory.collectAsStateWithLifecycle()
+    // Until the history has loaded the header's presence is unknown: scroll positions are neither saved nor restored then.
+    val historyLoaded by rememberUpdatedState(historyOrNull != null)
+    val continueReading = remember(historyOrNull) { historyOrNull.orEmpty().filter { !it.isCompleted }.take(12) }
     var searchFocused by remember { mutableStateOf(false) }
     val suggestions = remember(state.tagStats, state.searchText) { SearchSuggest.suggest(state.tagStats, state.searchText) }
 
@@ -95,10 +97,11 @@ fun LibraryScreen(
     LaunchedEffect(gridState) {
         snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
             .distinctUntilChanged()
-            .collect { (index, offset) -> vm.snapshotScroll(index - headerCount, offset) }
+            .collect { (index, offset) -> if (historyLoaded) vm.snapshotScroll(index - headerCount, offset) }
     }
 
-    LaunchedEffect(state.restoreToken) {
+    LaunchedEffect(state.restoreToken, historyLoaded) {
+        if (!historyLoaded) return@LaunchedEffect
         val (index, offset) = state.pendingScroll ?: return@LaunchedEffect
         val target = (index + headerCount).coerceAtLeast(0)
         // A position inside a header that is gone now: the top of the first item instead.

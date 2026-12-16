@@ -13,6 +13,7 @@ import com.sus7898.lrrviewer.data.FavoritesRepository
 import com.sus7898.lrrviewer.data.PageExport
 import com.sus7898.lrrviewer.data.PageImageStore
 import com.sus7898.lrrviewer.data.PageInfoRepository
+import com.sus7898.lrrviewer.data.ReadingProgress
 import com.sus7898.lrrviewer.data.ReadingProgressRepository
 import com.sus7898.lrrviewer.data.SecureStore
 import com.sus7898.lrrviewer.data.ServerScanController
@@ -67,6 +68,12 @@ class AppGraph(private val app: Application) {
     val database: AppDatabase = AppDatabase.create(app)
     val progress = ReadingProgressRepository(database.readingProgressDao())
     val categoryOrder = CategoryOrderRepository(database.categoryOrderDao())
+
+    /**
+     * Reading history kept hot for the whole app run, so the library's continue-reading header exists on the first frame
+     * after a tab switch or a return (its scroll positions count that header). null until Room's first emission.
+     */
+    val recentHistory: StateFlow<List<ReadingProgress>?> = progress.recent.stateIn(scope, SharingStarted.Eagerly, null)
 
     /** Server-side bookmarks ("좋아요"); shared by the library and the detail screen so hearts stay in sync. */
     val favorites = FavoritesRepository(api, settingsState)

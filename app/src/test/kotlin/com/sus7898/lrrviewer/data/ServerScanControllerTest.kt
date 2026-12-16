@@ -52,6 +52,16 @@ class ServerScanControllerTest {
     private val detailPolls = ConcurrentHashMap<String, AtomicInteger>()
     private val thumbPolls = AtomicInteger(0)
 
+    @Volatile private var untaggedIds = listOf("u1", "u2", "u3")
+    @Volatile private var untaggedCode = 200
+
+    /** Response code for `POST /api/plugins/queue` (200 = normal). */
+    @Volatile private var queueCode = 200
+    /** Response code for `GET /api/archives/u1/metadata`. */
+    @Volatile private var metadataCode = 200
+    /** Finished-job body per arcid; overrides the defaults below. */
+    private val resultOverride = ConcurrentHashMap<String, String>()
+
     private fun seen(): List<String> = synchronized(requests) { requests.toList() }
 
     @Before
@@ -71,26 +81,34 @@ class ServerScanControllerTest {
                     path == "/api/shinobu" -> if (shinobuMissing) MockResponse().setResponseCode(404) else json("""{"success":1,"is_alive":1,"pid":"1608"}""")
                     path == "/api/shinobu/rescan" -> json("""{"operation":"shinobu_rescan","success":1,"new_pid":1727}""")
                     path == "/api/shinobu/restart" -> json("""{"operation":"shinobu_restart","success":1,"new_pid":1728}""")
-                    path == "/api/archives/untagged" -> json("""["u1","u2","u3"]""")
+                    path == "/api/archives/untagged" ->
+                        if (untaggedCode != 200) MockResponse().setResponseCode(untaggedCode)
+                        else json(untaggedIds.joinToString(",", "[", "]") { "\"$it\"" })
                     path == "/api/plugins/metadata" -> json(
                         """[{"namespace":"chaika","name":"Chaika","type":"metadata","icon":"data:xx","oneshot_arg":null,
                            "parameters":[{"type":"bool","desc":"x"}],"registry":null,"future_field":{"a":[1,2]}}]""",
                     )
                     path == "/api/plugins/queue" -> {
+                        if (queueCode != 200) return MockResponse().setResponseCode(queueCode).setBody("""{"error":"x"}""")
                         val id = url.queryParameter("id")!!
                         assertEquals("chaika", url.queryParameter("plugin"))
                         json("""{"operation":"queue_plugin_exec","success":1,"job":${100 + id.last().digitToInt()}}""")
                     }
                     path.startsWith("/api/minion/") && path.endsWith("/detail") -> {
                         val job = path.split("/")[3]
+                        val arc = "u" + job.last()
+                        val args = """"task":"run_plugin","args":["chaika","$arc",null]"""
                         val polls = detailPolls.getOrPut(job) { AtomicInteger(0) }.incrementAndGet()
-                        if (polls < 2) return json("""{"state":"active","task":"run_plugin"}""")
+                        if (polls < 2) return json("""{"state":"active",$args}""")
+                        resultOverride[arc]?.let { return json(it) }
                         when (job) {
-                            "101" -> json("""{"state":"finished","result":{"type":"metadata","success":1,"data":{"new_tags":" artist:a, group:b"}}}""")
-                            "102" -> json("""{"state":"finished","result":{"type":"metadata","success":1,"data":{"new_tags":""}}}""")
-                            else -> json("""{"state":"finished","result":{"type":"metadata","success":0,"error":"No matching gallery","data":{"error":"No matching gallery"}}}""")
+                            "101" -> json("""{"state":"finished",$args,"result":{"type":"metadata","success":1,"data":{"new_tags":" artist:a, group:b"}}}""")
+                            "102" -> json("""{"state":"finished",$args,"result":{"type":"metadata","success":1,"data":{"new_tags":""}}}""")
+                            else -> json("""{"state":"finished",$args,"result":{"type":"metadata","success":0,"error":"No matching gallery","data":{"error":"No matching gallery"}}}""")
                         }
                     }
+                    path == "/api/archives/u1/metadata" && request.method == "GET" && metadataCode != 200 ->
+                        MockResponse().setResponseCode(metadataCode)
                     path == "/api/archives/u1/metadata" && request.method == "GET" ->
                         json("""{"arcid":"u1","title":"Title 1","tags":"date_added:1700000000","summary":"sum"}""")
                     path == "/api/archives/u1/metadata" && request.method == "PUT" -> {
@@ -274,5 +292,115 @@ class ServerScanControllerTest {
         assertFalse(none.pluginSucceeded)
         assertEquals("", none.newTags)
         assertNull(none.newTitle)
+    }
+
+    // ------------------------------------------------------------------ review fixes (TROUBLESHOOTING §J-3, §K-6)
+
+    private suspend fun runToEnd(c: ServerScanController): ServerScanController.TagRun {
+        c.loadStatus()
+        c.startTagging("chaika")
+        return withTimeout(10_000) { c.state.first { it.tagRun?.running == false }.tagRun!! }
+    }
+
+    private fun puts() = synchronized(metadataPuts) { metadataPuts.toList() }
+
+    @Test
+    fun `queue endpoint 404 marks tagging unsupported and ends the run at once`() = runBlocking<Unit> {
+        queueCode = 404
+        val c = controller()
+        val run = runToEnd(c)
+        assertFalse(c.state.value.taggingSupported)
+        assertEquals(1, seen().count { it == "POST /api/plugins/queue" })
+        assertEquals(0, run.failed)
+        assertTrue(run.aborted != null)
+    }
+
+    @Test
+    fun `queue endpoint 405 is also unsupported`() = runBlocking<Unit> {
+        queueCode = 405
+        val c = controller()
+        runToEnd(c)
+        assertFalse(c.state.value.taggingSupported)
+    }
+
+    @Test
+    fun `401 ends the run with the API key message instead of failing every archive`() = runBlocking<Unit> {
+        queueCode = 401
+        val c = controller()
+        val run = runToEnd(c)
+        assertEquals(1, seen().count { it == "POST /api/plugins/queue" })
+        assertTrue(run.aborted!!.contains("API 키"))
+        assertTrue(c.state.value.taggingSupported)
+    }
+
+    @Test
+    fun `repeated queue failures stop the run after three`() = runBlocking<Unit> {
+        queueCode = 500
+        untaggedIds = (1..9).map { "u$it" } // more archives than the limit
+        val c = controller()
+        val run = runToEnd(c)
+        assertEquals(3, seen().count { it == "POST /api/plugins/queue" })
+        assertTrue(run.aborted!!.contains("연속 3번"))
+    }
+
+    @Test
+    fun `no PUT when the metadata read fails, the result is empty, the job failed or belongs to another archive`() = runBlocking<Unit> {
+        metadataCode = 500 // u1: read fails
+        resultOverride["u2"] = """{"state":"failed","task":"run_plugin","args":["chaika","u2"]}"""
+        resultOverride["u3"] = """{"state":"finished","task":"run_plugin","args":["chaika","OTHER"],"result":{"success":1,"data":{"new_tags":"x:y"}}}"""
+        val c = controller()
+        val run = runToEnd(c)
+        assertEquals(0, run.done)
+        assertEquals(3, run.failed)
+        assertTrue(puts().isEmpty())
+    }
+
+    @Test
+    fun `title is replaced, a blank summary keeps the old one`() = runBlocking<Unit> {
+        resultOverride["u1"] = """{"state":"finished","task":"run_plugin","args":["chaika","u1"],"result":{"success":1,"data":{"new_tags":"","title":"New title","summary":"  "}}}"""
+        val c = controller()
+        runToEnd(c)
+        val put = puts().single()
+        assertEquals("New title", put["title"])
+        assertEquals("sum", put["summary"])
+        assertEquals("date_added:1700000000", put["tags"])
+    }
+
+    @Test
+    fun `changing the server stops the run and resets the state`() = runBlocking<Unit> {
+        val c = controller()
+        c.loadStatus()
+        c.startTagging("chaika")
+        withTimeout(5_000) { c.state.first { it.tagRun != null } }
+        settings.value = settings.value.copy(serverUrl = "http://localhost:1")
+        withTimeout(5_000) { c.state.first { it.tagRun == null && it.untagged == null && it.info == null } }
+        delay(300)
+        assertTrue(puts().isEmpty())
+        assertEquals(null, c.state.value.tagRun)
+    }
+
+    @Test
+    fun `rescan timeout counts only time spent polling`() = runBlocking<Unit> {
+        infoCounts = listOf(10, 13)
+        val c = ServerScanController(api, settings, scope, rescanIntervalMs = 10, jobIntervalMs = 10, rescanTimeoutMs = 50)
+        c.rescan()
+        withTimeout(5_000) { c.state.first { it.rescan is Rescan.Requested } }
+        delay(300) // the screen is away: longer than the timeout, but nothing polls
+        val poll = scope.launch { c.pollWhileVisible() }
+        val done = withTimeout(10_000) { c.state.first { it.rescan is Rescan.Done }.rescan as Rescan.Done }
+        assertFalse(done.timedOut)
+        assertEquals(13, done.after)
+        poll.cancelAndJoin()
+    }
+
+    @Test
+    fun `failed untagged count drops the old list`() = runBlocking<Unit> {
+        val c = controller()
+        c.loadStatus()
+        assertEquals(3, c.state.value.untagged!!.size)
+        untaggedCode = 500
+        c.recountUntagged()
+        withTimeout(5_000) { c.state.first { it.untaggedError != null } }
+        assertNull(c.state.value.untagged)
     }
 }

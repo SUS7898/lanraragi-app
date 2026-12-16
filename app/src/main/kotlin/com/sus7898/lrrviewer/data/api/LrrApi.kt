@@ -239,7 +239,9 @@ class LrrApi(
             .addQueryParameter("id", arcid)
             .addQueryParameter("priority", "0")
             .build()
-        val job = runCatching { json.decodeFromString<JobResponse>(send(url, "POST")).job }.getOrDefault(-1)
+        // send() outside runCatching: 401/404/405 and cancellation must reach the caller as they are.
+        val body = send(url, "POST")
+        val job = runCatching { json.decodeFromString<JobResponse>(body).job }.getOrDefault(-1)
         if (job < 0) throw LrrException.HttpError(200, "플러그인 작업을 만들지 못했습니다.")
         return job
     }

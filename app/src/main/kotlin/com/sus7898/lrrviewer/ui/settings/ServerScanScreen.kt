@@ -78,12 +78,18 @@ fun ServerScanScreen(graph: AppGraph, onBack: () -> Unit, onShowNew: () -> Unit)
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { c.pollWhileVisible() }
     }
+    // Consumed in finally: leaving the screen mid-snackbar must not show the same line again on return.
     LaunchedEffect(state.message) {
-        state.message?.let { snackbar.showSnackbar(it); c.consumeMessage() }
+        val m = state.message ?: return@LaunchedEffect
+        try {
+            snackbar.showSnackbar(m)
+        } finally {
+            c.consumeMessage(m)
+        }
     }
-    // New thumbnails keep their URLs: drop the decoded covers in memory (the disk cache may still hold old ones).
+    // New thumbnails keep their URLs: drop the decoded covers in memory once per finished job (the state outlives the screen).
     LaunchedEffect(state.thumbs) {
-        if (state.thumbs == JobOp.Done) graph.imageLoader.memoryCache?.clear()
+        if (state.thumbs == JobOp.Done && c.takeThumbsDone()) graph.imageLoader.memoryCache?.clear()
     }
 
     Scaffold(
@@ -251,7 +257,8 @@ fun ServerScanScreen(graph: AppGraph, onBack: () -> Unit, onShowNew: () -> Unit)
                             append("${run.finished} / ${run.total} 완료 · 태그 추가 ${run.changed} · 실패 ${run.failed}")
                             if (run.running && run.stopRequested) append("\n중지 중: 이미 맡긴 작업만 마저 처리합니다.")
                             if (!run.running) append(if (run.stopRequested) " · 중지됨" else " · 끝")
-                            run.lastError?.let { append("\n마지막 오류: $it") }
+                            if (run.aborted != null) append("\n중단됨: ${run.aborted}")
+                            else run.lastError?.let { append("\n마지막 오류: $it") }
                         },
                     )
                 }
