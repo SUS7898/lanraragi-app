@@ -129,7 +129,7 @@ class ServerScanControllerTest {
     )
 
     @Test
-    fun `without an API key the status is read but nothing is written`() = runBlocking {
+    fun `without an API key the status is read but nothing is written`() = runBlocking<Unit> {
         settings.value = settings.value.copy(apiKey = "")
         val c = controller()
         c.loadStatus()
@@ -150,7 +150,7 @@ class ServerScanControllerTest {
     }
 
     @Test
-    fun `a server without the shinobu API is Unsupported and the rest still works`() = runBlocking {
+    fun `a server without the shinobu API is Unsupported and the rest still works`() = runBlocking<Unit> {
         shinobuMissing = true
         val c = controller()
         c.loadStatus()
@@ -161,7 +161,7 @@ class ServerScanControllerTest {
     }
 
     @Test
-    fun `plugin list with unknown fields parses`() = runBlocking {
+    fun `plugin list with unknown fields parses`() = runBlocking<Unit> {
         val c = controller()
         c.loadStatus()
         val p = c.state.value.plugins.single()
@@ -172,7 +172,7 @@ class ServerScanControllerTest {
     }
 
     @Test
-    fun `rescan follows the archive count until it settles`() = runBlocking {
+    fun `rescan follows the archive count until it settles`() = runBlocking<Unit> {
         infoCounts = listOf(1234, 1241)
         val c = controller()
         val poll = scope.launch { c.pollWhileVisible() }
@@ -184,7 +184,7 @@ class ServerScanControllerTest {
     }
 
     @Test
-    fun `rescan with no new files ends after the count stays the same`() = runBlocking {
+    fun `rescan with no new files ends after the count stays the same`() = runBlocking<Unit> {
         infoCounts = listOf(500)
         val c = controller()
         val poll = scope.launch { c.pollWhileVisible() }
@@ -196,7 +196,7 @@ class ServerScanControllerTest {
     }
 
     @Test
-    fun `tagging queues every untagged archive and writes the plugin result back`() = runBlocking {
+    fun `tagging queues every untagged archive and writes the plugin result back`() = runBlocking<Unit> {
         val c = controller()
         c.loadStatus()
         c.startTagging("chaika")
@@ -215,7 +215,7 @@ class ServerScanControllerTest {
     }
 
     @Test
-    fun `stop before start of polling queues nothing more`() = runBlocking {
+    fun `stop before start of polling queues nothing more`() = runBlocking<Unit> {
         val c = controller()
         c.loadStatus()
         c.startTagging("chaika")
@@ -227,7 +227,7 @@ class ServerScanControllerTest {
     }
 
     @Test
-    fun `thumbnail regeneration follows the minion job`() = runBlocking {
+    fun `thumbnail regeneration follows the minion job`() = runBlocking<Unit> {
         val c = controller()
         val poll = scope.launch { c.pollWhileVisible() }
         c.regenThumbnails(force = false)
@@ -237,7 +237,7 @@ class ServerScanControllerTest {
     }
 
     @Test
-    fun `the poll loop ends cleanly when its scope is cancelled`() = runBlocking {
+    fun `the poll loop ends cleanly when its scope is cancelled`() = runBlocking<Unit> {
         infoCounts = (1..100_000).toList() // keeps changing: never settles
         val c = controller()
         c.rescan()

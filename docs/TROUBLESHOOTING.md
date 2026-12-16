@@ -381,6 +381,11 @@
   `synchronizedList`는 개별 메서드만 동기화하고 반복(iterator)은 호출자가 잠가야 한다.
 - 해결: 테스트에서 `synchronized(requests) { requests.toList() }` 스냅샷으로만 순회. 새 MockWebServer 테스트도 같은 방식.
 
+### K-5. CI에서 `ServerScanControllerTest > initializationError` (`InvalidTestClassError`, 커밋 9e2fbd7)
+- 원인: `fun test() = runBlocking { … withTimeout { state.first { … } } }`처럼 블록의 마지막 식이 값을 돌려주면 테스트 메서드의 반환형이 `void`가 아니게 되어
+  JUnit 4가 클래스 전체를 거부한다(그 클래스의 테스트가 하나도 안 돈다).
+- 해결: 그런 테스트는 `runBlocking<Unit> { … }`. 새 테스트는 마지막 줄이 단언(assert)인지, 아니면 `<Unit>`을 붙였는지 확인.
+
 ## H. 전체 코드 검토(2026-10-22, v0.1.7)에서 찾아 고친 결함
 
 ### H-1. 양면 보기에서 탭/키 "다음"이 같은 자리에서 멈춤, 마지막 짝의 마지막 페이지에 도달 못 함 (HIGH)

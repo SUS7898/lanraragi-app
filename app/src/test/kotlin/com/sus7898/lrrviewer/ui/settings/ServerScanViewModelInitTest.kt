@@ -35,7 +35,7 @@ class ServerScanViewModelInitTest {
     }
 
     @Test
-    fun `constructs and loads the status even without a server`() = runBlocking {
+    fun `constructs and loads the status even without a server`() = runBlocking<Unit> {
         val settings = MutableStateFlow(AppSettings())
         val controller = ServerScanController(LrrApi(OkHttpClient(), settings), settings, CoroutineScope(SupervisorJob() + Dispatchers.Default))
         val vm = ServerScanViewModel(controller)
