@@ -37,6 +37,31 @@ class ReadingProgressRepository(
     suspend fun setReadingModeOverride(arcid: String, mode: ReadingMode?) =
         dao.setReadingModeOverride(serverId, arcid, mode?.name)
 
+    /**
+     * Moves the existing row of [arcid] to its last page ("완독으로 표시"). The page count is the row's own, else
+     * [pageCountHint] (the server's `pagecount`). Returns the row as it was before, for undo ([restore]); null when nothing
+     * changed (no row, or the page count is unknown).
+     */
+    suspend fun markCompleted(arcid: String, pageCountHint: Int?): ReadingProgress? {
+        val previous = get(arcid) ?: return null
+        val count = previous.pageCount.takeIf { it > 0 } ?: pageCountHint?.takeIf { it > 0 } ?: return null
+        record(arcid, previous.title, count - 1, count)
+        return previous
+    }
+
+    /** Undo of [markCompleted]: writes [previous] back (position and reading mode); `lastReadAt` becomes now. */
+    suspend fun restore(previous: ReadingProgress) = dao.upsert(
+        ReadingProgressEntity(
+            serverId = serverId,
+            arcid = previous.arcid,
+            title = previous.title,
+            page = previous.page,
+            pageCount = previous.pageCount,
+            lastReadAt = System.currentTimeMillis(),
+            readingModeOverride = previous.readingModeOverride?.name,
+        ),
+    )
+
     /** Deletes one row and leaves a tombstone so sync removes it on the other device too. */
     suspend fun remove(arcid: String) = dao.deleteWithTombstone(serverId, listOf(arcid), System.currentTimeMillis())
 

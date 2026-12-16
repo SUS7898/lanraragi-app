@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.sus7898.lrrviewer.data.AppSettings
 import com.sus7898.lrrviewer.data.FavoritesRepository
+import com.sus7898.lrrviewer.data.ReadingProgress
+import com.sus7898.lrrviewer.data.ReadingProgressRepository
 import com.sus7898.lrrviewer.data.api.Archive
 import com.sus7898.lrrviewer.data.api.Category
 import com.sus7898.lrrviewer.data.api.LrrApi
@@ -26,6 +28,7 @@ class LibraryViewModel(
     private val api: LrrApi,
     private val settings: StateFlow<AppSettings>,
     private val favorites: FavoritesRepository,
+    progress: ReadingProgressRepository,
     /** Persists a submitted search in the recent-search list (SettingsRepository.recordSearch). */
     private val recordSearch: suspend (String) -> Unit = {},
 ) : ViewModel() {
@@ -51,8 +54,6 @@ class LibraryViewModel(
         val favoritesSupported: Boolean = true,
         /** Tag statistics for autocompletion; loaded once, the first time the search box gets focus. */
         val tagStats: List<TagStat> = emptyList(),
-        /** arcid of a card whose quick action is running. */
-        val busyId: String? = null,
         /** A previous view (before a search / tag / category change) can be restored with Back. */
         val canGoBack: Boolean = false,
         /** Bumped whenever [pendingScroll] is set; the screen scrolls once per token. */
@@ -106,6 +107,11 @@ class LibraryViewModel(
     /** Scroll position of the current view, reported by the screen whenever it changes. */
     private var scrollIndex = 0
     private var scrollOffset = 0
+
+    /** Long-press quick sheet (cards, continue-reading row); its edits update the card in place. */
+    val quick = ArchiveQuickController(viewModelScope, api, favorites, progress, settings) { fresh ->
+        _state.update { s -> s.copy(items = s.items.map { if (it.arcid == fresh.arcid) fresh else it }) }
+    }
 
     init {
         refresh()
@@ -338,37 +344,13 @@ class LibraryViewModel(
     fun consumeError() = _state.update { it.copy(error = null) }
     fun consumeMessage() = _state.update { it.copy(message = null) }
 
-    // ------------------------------------------------------------------ card quick actions (🔑)
+    // ------------------------------------------------------------------ quick sheet
 
-    private val canEdit: Boolean get() = settings.value.apiKey.isNotBlank()
+    /** Long press on a card ([row] = null) or on a continue-reading entry ([row] = its history row). */
+    fun openQuick(arcid: String, row: ReadingProgress? = null) =
+        quick.open(arcid, known = _state.value.items.firstOrNull { it.arcid == arcid }, row = row)
 
-    private fun quick(arcid: String, failure: String, block: suspend () -> Unit) {
-        if (!canEdit) {
-            _state.update { it.copy(message = "설정에서 API 키를 입력해야 바꿀 수 있습니다.") }
-            return
-        }
-        viewModelScope.launch {
-            _state.update { it.copy(busyId = arcid) }
-            runCatching { block() }
-                .onSuccess { reloadItem(arcid) }
-                .onFailure { e -> _state.update { it.copy(message = "$failure: ${e.userMessage()}") } }
-            _state.update { it.copy(busyId = null) }
-        }
-    }
-
-    fun setRating(arcid: String, rating: Int?) = quick(arcid, "평점 저장 실패") { api.setRating(arcid, rating) }
-
-    fun toggleNew(archive: Archive) = quick(archive.arcid, "NEW 변경 실패") {
-        if (archive.isnew) api.clearNew(archive.arcid) else api.setNew(archive.arcid)
-    }
-
-    fun toggleFavorite(arcid: String) = quick(arcid, "즐겨찾기 변경 실패") { favorites.toggle(arcid) }
-
-    /** Re-reads one archive after a quick action so its card (stars, NEW badge) updates in place. */
-    private suspend fun reloadItem(arcid: String) {
-        val fresh = runCatching { api.metadata(arcid) }.getOrNull() ?: return
-        _state.update { s -> s.copy(items = s.items.map { if (it.arcid == arcid) fresh else it }) }
-    }
+    fun closeQuick() = quick.close()
 
     /** Re-reads bookmark membership (cheap) when the library comes back on screen. */
     fun refreshFavorites() {

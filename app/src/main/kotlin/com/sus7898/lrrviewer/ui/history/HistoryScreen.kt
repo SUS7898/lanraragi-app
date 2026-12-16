@@ -17,10 +17,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import com.sus7898.lrrviewer.AppGraph
 import com.sus7898.lrrviewer.ui.common.EmptyView
 import com.sus7898.lrrviewer.ui.common.formatDateTime
+import com.sus7898.lrrviewer.ui.library.ArchiveQuickSheetHost
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -30,75 +32,92 @@ fun HistoryScreen(
     onOpenArchive: (String) -> Unit,
     onOpenReader: (String, Int) -> Unit,
 ) {
+    val vm: HistoryViewModel = viewModel { HistoryViewModel(graph.api, graph.progress, graph.favorites, graph.settingsState) }
     val entries by graph.progress.recent.collectAsStateWithLifecycle(initialValue = emptyList())
     val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
     var confirmClear by remember { mutableStateOf(false) }
 
-    Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("읽기 기록", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            if (entries.isNotEmpty()) {
-                IconButton(onClick = { confirmClear = true }) { Icon(Icons.Filled.DeleteSweep, contentDescription = "기록 전체 삭제") }
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("읽기 기록", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                if (entries.isNotEmpty()) {
+                    IconButton(onClick = { confirmClear = true }) { Icon(Icons.Filled.DeleteSweep, contentDescription = "기록 전체 삭제") }
+                }
             }
-        }
-        Text(
-            "탭: 이어 읽기 · 길게 누르기: 상세 보기",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp),
-        )
+            Text(
+                "탭: 이어 읽기 · 길게 누르기: 메뉴",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
 
-        if (entries.isEmpty()) {
-            EmptyView("아직 읽은 기록이 없습니다")
-        } else {
-            LazyColumn(Modifier.fillMaxSize()) {
-                items(entries, key = { it.arcid }) { e ->
-                    ListItem(
-                        headlineContent = { Text(e.title.ifBlank { e.arcid }, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                        supportingContent = {
-                            Column {
-                                Text("${e.page + 1} / ${e.pageCount} 페이지 · ${formatDateTime(e.lastReadAt / 1000)}")
-                                if (e.pageCount > 0) {
-                                    Spacer(Modifier.height(4.dp))
-                                    LinearProgressIndicator(
-                                        progress = { ((e.page + 1).toFloat() / e.pageCount).coerceIn(0f, 1f) },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
+            if (entries.isEmpty()) {
+                EmptyView("아직 읽은 기록이 없습니다")
+            } else {
+                LazyColumn(Modifier.fillMaxSize()) {
+                    items(entries, key = { it.arcid }) { e ->
+                        ListItem(
+                            headlineContent = { Text(e.title.ifBlank { e.arcid }, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                            supportingContent = {
+                                Column {
+                                    Text("${e.page + 1} / ${e.pageCount} 페이지 · ${formatDateTime(e.lastReadAt / 1000)}")
+                                    if (e.pageCount > 0) {
+                                        Spacer(Modifier.height(4.dp))
+                                        LinearProgressIndicator(
+                                            progress = { ((e.page + 1).toFloat() / e.pageCount).coerceIn(0f, 1f) },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
                                 }
-                            }
-                        },
-                        leadingContent = {
-                            AsyncImage(
-                                model = graph.api.thumbnailUrl(e.arcid),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(width = 48.dp, height = 68.dp)
-                                    .clip(MaterialTheme.shapes.small),
-                            )
-                        },
-                        trailingContent = {
-                            IconButton(onClick = { scope.launch { graph.progress.remove(e.arcid) } }) {
-                                Icon(Icons.Filled.Close, contentDescription = "기록 삭제")
-                            }
-                        },
-                        modifier = Modifier.combinedClickable(
-                            onClick = {
-                                graph.readerQueue.value = entries.map { it.arcid }
-                                onOpenReader(e.arcid, if (e.isCompleted) 0 else e.page)
                             },
-                            onLongClick = { onOpenArchive(e.arcid) },
-                        ),
-                    )
-                    HorizontalDivider()
+                            leadingContent = {
+                                AsyncImage(
+                                    model = graph.api.thumbnailUrl(e.arcid),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(width = 48.dp, height = 68.dp)
+                                        .clip(MaterialTheme.shapes.small),
+                                )
+                            },
+                            trailingContent = {
+                                IconButton(onClick = { scope.launch { graph.progress.remove(e.arcid) } }) {
+                                    Icon(Icons.Filled.Close, contentDescription = "기록 삭제")
+                                }
+                            },
+                            modifier = Modifier.combinedClickable(
+                                onClick = {
+                                    graph.readerQueue.value = entries.map { it.arcid }
+                                    onOpenReader(e.arcid, if (e.isCompleted) 0 else e.page)
+                                },
+                                onLongClick = { vm.quick.open(e.arcid, row = e) },
+                                onLongClickLabel = "메뉴",
+                            ),
+                        )
+                        HorizontalDivider()
+                    }
                 }
             }
         }
+
+        ArchiveQuickSheetHost(
+            quick = vm.quick,
+            favorites = graph.favorites,
+            snackbar = snackbar,
+            onOpenDetail = onOpenArchive,
+            onReadFromStart = { id ->
+                graph.readerQueue.value = entries.map { it.arcid }
+                onOpenReader(id, 0)
+            },
+        )
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
     }
 
     if (confirmClear) {

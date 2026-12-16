@@ -1,0 +1,197 @@
+package com.sus7898.lrrviewer.ui.library
+
+import com.sus7898.lrrviewer.data.AppSettings
+import com.sus7898.lrrviewer.data.FakeReadingProgressDao
+import com.sus7898.lrrviewer.data.FavoritesRepository
+import com.sus7898.lrrviewer.data.ReadingProgressRepository
+import com.sus7898.lrrviewer.data.api.Archive
+import com.sus7898.lrrviewer.data.api.LrrApi
+import com.sus7898.lrrviewer.data.api.LrrAuthInterceptor
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.util.Collections
+
+/** docs/design/2026-12-continue-reading-long-press.md §6. MockWebServer per §F-3 (localhost) and §F-5 (path dispatcher). */
+class ArchiveQuickControllerTest {
+
+    private lateinit var server: MockWebServer
+    private lateinit var api: LrrApi
+    private lateinit var settings: MutableStateFlow<AppSettings>
+    private lateinit var scope: CoroutineScope
+    private lateinit var dao: FakeReadingProgressDao
+    private lateinit var progress: ReadingProgressRepository
+    private val requests = Collections.synchronizedList(mutableListOf<String>())
+    @Volatile private var tracksProgress = true
+    @Volatile private var flakyFailures = 1
+
+    @Before
+    fun setUp() {
+        server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.requestUrl!!.encodedPath
+                requests += "${request.method} $path"
+                return when {
+                    path == "/api/archives/x/metadata" -> MockResponse().setBody("""{"arcid":"x","title":"X","pagecount":"20","isnew":"false"}""")
+                    path == "/api/archives/gone/metadata" -> MockResponse().setResponseCode(404).setBody("""{"error":"no"}""")
+                    path == "/api/archives/flaky/metadata" ->
+                        if (flakyFailures-- > 0) MockResponse().setResponseCode(500) else MockResponse().setBody("""{"arcid":"flaky","title":"F"}""")
+                    path.startsWith("/api/archives/x/progress/") -> MockResponse().setBody("""{"success":1}""")
+                    path == "/api/info" -> MockResponse().setBody("""{"server_tracks_progress":"${if (tracksProgress) 1 else 0}"}""")
+                    path == "/api/categories/bookmark_link" -> MockResponse().setBody("""{"category_id":"","success":1}""")
+                    path == "/api/categories" -> MockResponse().setBody("[]")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        settings = MutableStateFlow(AppSettings(serverUrl = "http://localhost:${server.port}", apiKey = "key", syncProgress = true))
+        api = LrrApi(OkHttpClient.Builder().addInterceptor(LrrAuthInterceptor(settings)).build(), settings)
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        dao = FakeReadingProgressDao()
+        progress = ReadingProgressRepository(dao)
+    }
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+        server.shutdown()
+    }
+
+    private fun controller() = ArchiveQuickController(scope, api, FavoritesRepository(api, settings), progress, settings)
+
+    private fun metadataCalls(id: String) = requests.count { it == "GET /api/archives/$id/metadata" }
+
+    private suspend fun waitFor(what: String, cond: () -> Boolean) = withTimeout(5_000) {
+        while (!cond()) delay(20)
+        assertTrue(what, cond())
+    }
+
+    @Test
+    fun `an archive from the library opens at once without a request`() = runBlocking {
+        val c = controller()
+        c.open("x", known = Archive(arcid = "x", title = "Known"))
+        val s = c.state.value!!
+        assertEquals("Known", s.title)
+        assertNotNull(s.archive)
+        assertTrue(!s.loading)
+        assertEquals(0, metadataCalls("x"))
+    }
+
+    @Test
+    fun `an unknown archive reads metadata once, then from the cache`() = runBlocking {
+        val c = controller()
+        c.open("x")
+        val s = withTimeout(5_000) { c.state.first { it?.archive != null }!! }
+        assertEquals("X", s.title)
+        assertEquals(20, s.archive!!.pagecount)
+        assertTrue(!s.loading)
+        c.close()
+        c.open("x")
+        assertNotNull(c.state.value!!.archive)
+        assertEquals(1, metadataCalls("x"))
+    }
+
+    @Test
+    fun `a 404 gives the reduced sheet`() = runBlocking {
+        progress.record("gone", "Deleted book", 3, 10)
+        val row = progress.get("gone")!!
+        val c = controller()
+        c.open("gone", row = row)
+        assertEquals("Deleted book", c.state.value!!.title) // the history title while loading
+        val s = withTimeout(5_000) { c.state.first { it?.error != null }!! }
+        assertNull(s.archive)
+        assertTrue(!s.loading)
+        assertEquals("서버에서 찾을 수 없음", s.error)
+        // "기록에서 삭제" still works there.
+        c.removeProgress()
+        waitFor("row deleted") { runBlocking { progress.get("gone") } == null }
+        assertNull(c.state.value)
+        assertTrue(dao.tombstoneRows.value.keys.any { it.second == "gone" })
+    }
+
+    @Test
+    fun `retry after a failure loads the archive`() = runBlocking {
+        val c = controller()
+        c.open("flaky")
+        withTimeout(5_000) { c.state.first { it?.error != null } }
+        c.retry()
+        val s = withTimeout(5_000) { c.state.first { it?.archive != null }!! }
+        assertNull(s.error)
+        assertEquals("F", s.title)
+    }
+
+    @Test
+    fun `mark completed with server tracking moves server progress to the last page, undo restores locally`() = runBlocking {
+        progress.record("x", "X", 4, 20)
+        val c = controller()
+        c.open("x", row = progress.get("x")!!)
+        withTimeout(5_000) { c.state.first { it?.archive != null } }
+        c.markCompleted()
+        waitFor("PUT progress/20") { "PUT /api/archives/x/progress/20" in requests }
+        val done = progress.get("x")!!
+        assertEquals(19, done.page)
+        assertTrue(done.isCompleted)
+        assertEquals("완독으로 표시함", c.notice.value?.text)
+        assertTrue(c.notice.value!!.undoable)
+
+        c.undo()
+        waitFor("restored") { runBlocking { progress.get("x") }?.page == 4 }
+        assertEquals(1, requests.count { it.startsWith("PUT /api/archives/x/progress/") }) // server progress is not undone
+    }
+
+    @Test
+    fun `mark completed without server tracking stays local`() = runBlocking {
+        tracksProgress = false
+        progress.record("x", "X", 4, 20)
+        val c = controller()
+        c.open("x", row = progress.get("x")!!)
+        c.markCompleted()
+        waitFor("info read") { "GET /api/info" in requests }
+        delay(200)
+        assertTrue(requests.none { it.startsWith("PUT /api/archives/x/progress/") })
+        assertTrue(progress.get("x")!!.isCompleted)
+    }
+
+    @Test
+    fun `mark completed with the setting off never asks the server`() = runBlocking {
+        settings.value = settings.value.copy(syncProgress = false)
+        progress.record("x", "X", 4, 20)
+        val c = controller()
+        c.open("x", row = progress.get("x")!!)
+        c.markCompleted()
+        waitFor("completed") { runBlocking { progress.get("x") }!!.isCompleted }
+        delay(200)
+        assertTrue(requests.none { it.startsWith("PUT /api/archives/x/progress/") || it == "GET /api/info" })
+    }
+
+    @Test
+    fun `the sheet follows the history row and closes when it is deleted elsewhere`() = runBlocking {
+        progress.record("x", "X", 4, 20)
+        val c = controller()
+        c.open("x", row = progress.get("x")!!)
+        progress.record("x", "X", 9, 20)
+        waitFor("header updated") { c.state.value?.progress?.page == 9 }
+        progress.remove("x")
+        waitFor("closed") { c.state.value == null }
+    }
+}

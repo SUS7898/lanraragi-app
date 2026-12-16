@@ -1,6 +1,6 @@
 # 이어 읽기 줄 · 기록 항목 길게 누르기 → 빠른 메뉴(상세 포함)
 
-상태: **제안** (2026-12-16, 설계 세션) · 대상 버전: v0.1.11 후보
+상태: **구현 중** (2026-12-16, 설계 세션) · 대상 버전: v0.1.11 후보
 
 ## 1. 배경
 - 서재 상단 "이어 읽기" 줄(`LibraryScreen.ContinueReadingRow`)은 탭 = 이어 읽기뿐이다. 항목을 자세히 보거나 줄에서 치우려면
@@ -78,3 +78,14 @@
 ## 9. 위험 · 보류
 - 시트 열림 중 기록이 동기화로 바뀌면 헤더 수치가 갱신된다(StateFlow). 삭제된 뒤 시트가 떠 있으면 닫는다.
 - 보류: 길게 누르기 대신 마우스 오른쪽 클릭(Rii) 매핑 — §I-3의 One UI 보조 버튼 문제로 이번엔 제외.
+
+## 10. 구현 메모 (구현 에이전트, 2026-12-16)
+- 컨트롤러: `ui/library/ArchiveQuickController.kt`(소유자 `viewModelScope` 위의 순수 클래스). 스낵바는 컨트롤러의 `notice: StateFlow<Notice?>`
+  (`undoable`이면 "실행 취소" → `undo()`), 시트+스낵바 연결은 공유 컴포저블 `ArchiveQuickSheetHost`(서재·기록 탭이 같이 씀).
+  알림은 스낵바가 끝난 **뒤에** 소비한다 — 먼저 지우면 `LaunchedEffect` 키가 바뀌어 실행 취소 버튼이 바로 사라진다.
+- `markCompleted(arcid, pageCountHint)`는 **기존 기록 행**만 바꾼다(진행률 맥락에서만 열리므로). 행이 없거나 페이지 수를 모르면 null(변경 없음).
+- 축소 시트 판정: 메타데이터 404 **또는 400**(LANraragi·모의 서버가 없는 arcid에 400을 주기도 함) → "서버에서 찾을 수 없음", 그 밖의 오류는 `userMessage()`.
+- 시트가 열린 동안 `progress.recent`를 지켜 헤더를 갱신하고, 행이 지워지면 시트를 닫는다(§9).
+- 햅틱: `combinedClickable`이 길게 누르기 햅틱을 스스로 낸다(Compose Foundation 1.8+, 서재 카드와 같은 방식). 따로 `performHapticFeedback`을 부르지 않는다(이중 진동 방지).
+- `AppGraph` 변경 없음: `HistoryViewModel`은 화면에서 `graph.api/progress/favorites/settingsState`를 받아 만든다(기존 VM 생성 방식).
+- `LibraryViewModel`의 `setRating/toggleNew/toggleFavorite/busyId`는 제거하고 `quick`(컨트롤러)으로 옮겼다. 컨트롤러의 편집 결과는 콜백으로 서재 카드에 반영.

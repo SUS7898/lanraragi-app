@@ -1,7 +1,9 @@
 package com.sus7898.lrrviewer.ui.library
 
 import com.sus7898.lrrviewer.data.AppSettings
+import com.sus7898.lrrviewer.data.FakeReadingProgressDao
 import com.sus7898.lrrviewer.data.FavoritesRepository
+import com.sus7898.lrrviewer.data.ReadingProgressRepository
 import com.sus7898.lrrviewer.data.api.LrrApi
 import com.sus7898.lrrviewer.data.api.LrrAuthInterceptor
 import com.sus7898.lrrviewer.data.api.SearchQuery
@@ -69,6 +71,9 @@ class LibraryViewModelTest {
         api = LrrApi(OkHttpClient.Builder().addInterceptor(LrrAuthInterceptor(settings)).build(), settings)
     }
 
+    private fun newVm() =
+        LibraryViewModel(api, settings, FavoritesRepository(api, settings), ReadingProgressRepository(FakeReadingProgressDao()))
+
     @After
     fun tearDown() {
         server.shutdown()
@@ -77,7 +82,7 @@ class LibraryViewModelTest {
 
     @Test
     fun `loadMore advances the server offset by raw rows, not by decoded items`() = runBlocking {
-        val vm = LibraryViewModel(api, settings, FavoritesRepository(api, settings))
+        val vm = newVm()
         withTimeout(10_000) { vm.state.first { !it.loading && it.items.size == 2 } }
         assertEquals(1, vm.state.value.skipped)
 
@@ -91,7 +96,7 @@ class LibraryViewModelTest {
 
     @Test
     fun `clearAll resets search text and every filter`() = runBlocking {
-        val vm = LibraryViewModel(api, settings, FavoritesRepository(api, settings))
+        val vm = newVm()
         withTimeout(10_000) { vm.state.first { !it.loading } }
         vm.onSearchTextChange("artist:foo")
         vm.setQuery(vm.state.value.query.copy(newOnly = true, minRating = 3))
@@ -108,7 +113,7 @@ class LibraryViewModelTest {
 
     @Test
     fun `search then Back restores query, items, counts and scroll without a request`() = runBlocking {
-        val vm = LibraryViewModel(api, settings, FavoritesRepository(api, settings))
+        val vm = newVm()
         loaded(vm, "a")
         vm.loadMore()
         withTimeout(10_000) { vm.state.first { it.items.size == 4 } }
@@ -137,7 +142,7 @@ class LibraryViewModelTest {
 
     @Test
     fun `submitting the same search again does not push`() = runBlocking {
-        val vm = LibraryViewModel(api, settings, FavoritesRepository(api, settings))
+        val vm = newVm()
         loaded(vm, "a")
         vm.onSearchTextChange("x")
         vm.submitSearch()
@@ -149,7 +154,7 @@ class LibraryViewModelTest {
 
     @Test
     fun `changing the sort order does not push`() = runBlocking {
-        val vm = LibraryViewModel(api, settings, FavoritesRepository(api, settings))
+        val vm = newVm()
         loaded(vm, "a")
         vm.setQuery(vm.state.value.query.copy(sortBy = "title"))
         vm.setQuery(vm.state.value.query.copy(order = "asc"))
@@ -160,7 +165,7 @@ class LibraryViewModelTest {
 
     @Test
     fun `stack keeps at most ten views, dropping the oldest`() = runBlocking {
-        val vm = LibraryViewModel(api, settings, FavoritesRepository(api, settings))
+        val vm = newVm()
         loaded(vm, "a")
         for (i in 1..12) {
             vm.onSearchTextChange("q$i")
@@ -178,7 +183,7 @@ class LibraryViewModelTest {
 
     @Test
     fun `goBack with an empty stack returns false`() = runBlocking {
-        val vm = LibraryViewModel(api, settings, FavoritesRepository(api, settings))
+        val vm = newVm()
         loaded(vm, "a")
         assertTrue(!vm.goBack())
         assertTrue(!vm.state.value.canGoBack)
@@ -186,7 +191,7 @@ class LibraryViewModelTest {
 
     @Test
     fun `tag search request pushes and Back returns to the library`() = runBlocking {
-        val vm = LibraryViewModel(api, settings, FavoritesRepository(api, settings))
+        val vm = newVm()
         loaded(vm, "a")
         vm.applyRequest(LibraryRequest.Search("artist:bar"))
         loaded(vm, "r-artist:bar")
@@ -198,7 +203,7 @@ class LibraryViewModelTest {
 
     @Test
     fun `category change pushes, clearing the search box does not`() = runBlocking {
-        val vm = LibraryViewModel(api, settings, FavoritesRepository(api, settings))
+        val vm = newVm()
         loaded(vm, "a")
         vm.setQuery(vm.state.value.query.copy(category = "SET_1"))
         loaded(vm, "r-SET_1")

@@ -6,24 +6,38 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FiberNew
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.sus7898.lrrviewer.data.FavoritesRepository
+import com.sus7898.lrrviewer.data.ReadingProgress
 import com.sus7898.lrrviewer.data.api.Archive
 import com.sus7898.lrrviewer.ui.common.RatingStars
+import com.sus7898.lrrviewer.ui.common.formatDateTime
 
-/** Long-press menu of a library card: rate, favourite, NEW flag, open — without going through the detail screen. */
+/**
+ * Long-press menu of an archive, the same everywhere (library card, continue-reading row, history): rate, favourite,
+ * NEW flag, mark as read, read from the start, remove from history, details — without going through the detail screen.
+ * [archive] is null while the metadata loads, or when it failed ([error], the reduced sheet).
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ArchiveQuickSheet(
-    archive: Archive,
+    title: String,
+    archive: Archive?,
     favorite: Boolean,
     favoritesSupported: Boolean,
     canEdit: Boolean,
@@ -34,6 +48,12 @@ fun ArchiveQuickSheet(
     onOpenDetail: () -> Unit,
     onReadFromStart: () -> Unit,
     onDismiss: () -> Unit,
+    progress: ReadingProgress? = null,
+    loading: Boolean = false,
+    error: String? = null,
+    onMarkCompleted: (() -> Unit)? = null,
+    onRemoveProgress: (() -> Unit)? = null,
+    onRetry: (() -> Unit)? = null,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -43,8 +63,21 @@ fun ArchiveQuickSheet(
                 .padding(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(archive.title.ifBlank { archive.filename }, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (!archive.isTankoubon) {
+            Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (progress != null) {
+                val pages = if (progress.pageCount > 0) "${progress.page + 1} / ${progress.pageCount} 페이지" else "${progress.page + 1} 페이지"
+                Text(
+                    "$pages · ${formatDateTime(progress.lastReadAt / 1000)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            when {
+                loading -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
+                error != null -> Text(error, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+            }
+
+            if (archive != null && !archive.isTankoubon) {
                 RatingStars(rating = archive.rating, enabled = canEdit && !busy, onRate = onRate, size = 44.dp)
                 if (!canEdit) {
                     Text(
@@ -71,10 +104,38 @@ fun ArchiveQuickSheet(
                     leadingContent = { Icon(Icons.Filled.FiberNew, contentDescription = null) },
                     modifier = Modifier.clickableIf(canEdit && !busy, onToggleNew),
                 )
+            }
+            // Needs a page count: the history row's, else the server's.
+            val canComplete = progress != null && !progress.isCompleted && error == null &&
+                (progress.pageCount > 0 || (archive?.pagecount ?: 0) > 0)
+            if (canComplete && onMarkCompleted != null) {
+                ListItem(
+                    headlineContent = { Text("완독으로 표시") },
+                    supportingContent = { Text("이어 읽기에서 빠집니다") },
+                    leadingContent = { Icon(Icons.Filled.DoneAll, contentDescription = null) },
+                    modifier = Modifier.clickableIf(true, onMarkCompleted),
+                )
+            }
+            if (archive != null && !archive.isTankoubon) {
                 ListItem(
                     headlineContent = { Text("처음부터 읽기") },
                     leadingContent = { Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null) },
                     modifier = Modifier.clickableIf(true, onReadFromStart),
+                )
+            }
+            if (progress != null && onRemoveProgress != null) {
+                ListItem(
+                    headlineContent = { Text("기록에서 삭제") },
+                    supportingContent = { Text("이 기기의 읽기 기록만 지웁니다 (서버 진행률은 그대로)") },
+                    leadingContent = { Icon(Icons.Filled.Delete, contentDescription = null) },
+                    modifier = Modifier.clickableIf(true, onRemoveProgress),
+                )
+            }
+            if (error != null && onRetry != null) {
+                ListItem(
+                    headlineContent = { Text("다시 시도") },
+                    leadingContent = { Icon(Icons.Filled.Refresh, contentDescription = null) },
+                    modifier = Modifier.clickableIf(true, onRetry),
                 )
             }
             ListItem(
@@ -84,6 +145,58 @@ fun ArchiveQuickSheet(
             )
         }
     }
+}
+
+/**
+ * [ArchiveQuickSheet] bound to an [ArchiveQuickController], plus its snackbar notices (with "실행 취소").
+ * Shared by the library and the history tab so the sheet behaves the same in both.
+ */
+@Composable
+fun ArchiveQuickSheetHost(
+    quick: ArchiveQuickController,
+    favorites: FavoritesRepository,
+    snackbar: SnackbarHostState,
+    onOpenDetail: (String) -> Unit,
+    onReadFromStart: (String) -> Unit,
+) {
+    val state by quick.state.collectAsStateWithLifecycle()
+    val fav by favorites.state.collectAsStateWithLifecycle()
+    val notice by quick.notice.collectAsStateWithLifecycle()
+
+    // Consumed only after the snackbar is gone: clearing it first would change the key and cancel this effect
+    // (and with it the "실행 취소" button) at once.
+    LaunchedEffect(notice) {
+        val n = notice ?: return@LaunchedEffect
+        val result = snackbar.showSnackbar(
+            message = n.text,
+            actionLabel = if (n.undoable) "실행 취소" else null,
+            duration = SnackbarDuration.Short,
+        )
+        if (result == SnackbarResult.ActionPerformed && n.undoable) quick.undo()
+        quick.consumeNotice()
+    }
+
+    val s = state ?: return
+    ArchiveQuickSheet(
+        title = s.title,
+        archive = s.archive,
+        favorite = s.arcid in fav.ids,
+        favoritesSupported = fav.supported,
+        canEdit = quick.canEdit,
+        busy = s.busy,
+        onRate = quick::rate,
+        onToggleFavorite = quick::toggleFavorite,
+        onToggleNew = quick::toggleNew,
+        onOpenDetail = { quick.close(); onOpenDetail(s.arcid) },
+        onReadFromStart = { quick.close(); onReadFromStart(s.arcid) },
+        onDismiss = quick::close,
+        progress = s.progress,
+        loading = s.loading,
+        error = s.error,
+        onMarkCompleted = quick::markCompleted,
+        onRemoveProgress = quick::removeProgress,
+        onRetry = quick::retry,
+    )
 }
 
 private fun Modifier.clickableIf(enabled: Boolean, onClick: () -> Unit): Modifier = this.clickable(enabled = enabled, onClick = onClick)

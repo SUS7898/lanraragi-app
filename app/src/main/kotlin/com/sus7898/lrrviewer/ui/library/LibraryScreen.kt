@@ -1,7 +1,8 @@
 package com.sus7898.lrrviewer.ui.library
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items as rowItems
@@ -43,7 +44,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import com.sus7898.lrrviewer.AppGraph
 import com.sus7898.lrrviewer.data.ReadingProgress
-import com.sus7898.lrrviewer.data.api.Archive
 import com.sus7898.lrrviewer.data.api.Category
 import com.sus7898.lrrviewer.data.api.SearchQuery
 import com.sus7898.lrrviewer.data.sortCategories
@@ -56,7 +56,9 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(graph: AppGraph, onOpenArchive: (String) -> Unit, onOpenReader: (String, Int) -> Unit) {
-    val vm: LibraryViewModel = viewModel { LibraryViewModel(graph.api, graph.settingsState, graph.favorites, graph.settings::recordSearch) }
+    val vm: LibraryViewModel = viewModel {
+        LibraryViewModel(graph.api, graph.settingsState, graph.favorites, graph.progress, graph.settings::recordSearch)
+    }
     val state by vm.state.collectAsStateWithLifecycle()
     val settings by graph.settingsState.collectAsStateWithLifecycle()
     val manualOrder by graph.categoryOrder.order.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -72,7 +74,6 @@ fun LibraryScreen(graph: AppGraph, onOpenArchive: (String) -> Unit, onOpenReader
     val history by graph.progress.recent.collectAsStateWithLifecycle(initialValue = emptyList())
     val continueReading = remember(history) { history.filter { !it.isCompleted }.take(12) }
     var searchFocused by remember { mutableStateOf(false) }
-    var quickArchiveId by remember { mutableStateOf<String?>(null) }
     val suggestions = remember(state.tagStats, state.searchText) { SearchSuggest.suggest(state.tagStats, state.searchText) }
 
     // The continue-reading row is item 0 of the grid when shown; scroll positions are stored without it.
@@ -216,6 +217,7 @@ fun LibraryScreen(graph: AppGraph, onOpenArchive: (String) -> Unit, onOpenReader
                                         graph.readerQueue.value = continueReading.map { it.arcid }
                                         onOpenReader(e.arcid, e.page)
                                     },
+                                    onLongPress = { e -> vm.openQuick(e.arcid, row = e) },
                                 )
                             }
                         }
@@ -230,7 +232,7 @@ fun LibraryScreen(graph: AppGraph, onOpenArchive: (String) -> Unit, onOpenReader
                                     thumbnailUrl = graph.api.thumbnailUrl(archive.arcid),
                                     favorite = archive.arcid in state.favoriteIds,
                                     onClick = open,
-                                    onLongClick = { quickArchiveId = archive.arcid },
+                                    onLongClick = { vm.openQuick(archive.arcid) },
                                 )
                             } else {
                                 ArchiveCard(
@@ -238,7 +240,7 @@ fun LibraryScreen(graph: AppGraph, onOpenArchive: (String) -> Unit, onOpenReader
                                     thumbnailUrl = graph.api.thumbnailUrl(archive.arcid),
                                     favorite = archive.arcid in state.favoriteIds,
                                     onClick = open,
-                                    onLongClick = { quickArchiveId = archive.arcid },
+                                    onLongClick = { vm.openQuick(archive.arcid) },
                                 )
                             }
                         }
@@ -266,26 +268,17 @@ fun LibraryScreen(graph: AppGraph, onOpenArchive: (String) -> Unit, onOpenReader
                 .padding(16.dp),
         ) { Icon(Icons.Filled.Shuffle, contentDescription = "무작위 열기") }
 
-        val quick: Archive? = quickArchiveId?.let { id -> state.items.firstOrNull { it.arcid == id } }
-        if (quick != null) {
-            ArchiveQuickSheet(
-                archive = quick,
-                favorite = quick.arcid in state.favoriteIds,
-                favoritesSupported = state.favoritesSupported,
-                canEdit = settings.apiKey.isNotBlank(),
-                busy = state.busyId == quick.arcid,
-                onRate = { r -> vm.setRating(quick.arcid, r) },
-                onToggleFavorite = { vm.toggleFavorite(quick.arcid) },
-                onToggleNew = { vm.toggleNew(quick) },
-                onOpenDetail = { quickArchiveId = null; onOpenArchive(quick.arcid) },
-                onReadFromStart = {
-                    quickArchiveId = null
-                    graph.readerQueue.value = state.items.filter { !it.isTankoubon }.map { it.arcid }
-                    onOpenReader(quick.arcid, 0)
-                },
-                onDismiss = { quickArchiveId = null },
-            )
-        }
+        ArchiveQuickSheetHost(
+            quick = vm.quick,
+            favorites = graph.favorites,
+            snackbar = snackbar,
+            onOpenDetail = onOpenArchive,
+            onReadFromStart = { id ->
+                val inList = state.items.filter { !it.isTankoubon }.map { it.arcid }
+                graph.readerQueue.value = if (id in inList) inList else continueReading.map { it.arcid }
+                onOpenReader(id, 0)
+            },
+        )
 
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
     }
@@ -447,14 +440,32 @@ private fun ChipRow(content: @Composable RowScope.() -> Unit) {
     )
 }
 
-/** "이어 읽기": unfinished archives from the local history, newest first; tap resumes at the saved page. */
+/**
+ * "이어 읽기": unfinished archives from the local history, newest first; tap resumes at the saved page, long press opens
+ * the quick sheet (the same menu as a library card).
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ContinueReadingRow(entries: List<ReadingProgress>, thumbnailUrl: (String) -> String, onOpen: (ReadingProgress) -> Unit) {
+private fun ContinueReadingRow(
+    entries: List<ReadingProgress>,
+    thumbnailUrl: (String) -> String,
+    onOpen: (ReadingProgress) -> Unit,
+    onLongPress: (ReadingProgress) -> Unit,
+) {
     Column(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
-        Text("이어 읽기", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 4.dp, bottom = 6.dp))
+        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("이어 읽기", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            Text("탭: 이어 읽기 · 길게: 메뉴", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             rowItems(entries, key = { it.arcid }) { e ->
-                Column(Modifier.width(96.dp).clip(MaterialTheme.shapes.small).clickable { onOpen(e) }) {
+                Column(
+                    Modifier
+                        .width(96.dp)
+                        .clip(MaterialTheme.shapes.small)
+                        // combinedClickable gives the long-press haptic itself (Compose Foundation 1.8+).
+                        .combinedClickable(onClick = { onOpen(e) }, onLongClick = { onLongPress(e) }, onLongClickLabel = "메뉴"),
+                ) {
                     Box {
                         AsyncImage(
                             model = thumbnailUrl(e.arcid),
