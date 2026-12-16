@@ -9,6 +9,7 @@ GitHub Releases 기반 자체 업데이트, CI에서 서명·보안 스캔.
 3. `docs/DESIGN.md` — 아키텍처, 결정 사항과 이유, LANraragi API 메모
 4. `docs/BACKLOG.md` — 검토 완료된 개선 항목(우선순위·설계 힌트 포함). 새 기능은 여기서 골라 시작
 5. `docs/TEST_CHECKLIST.md` — 실기기 수동 테스트 절차(릴리스 빌드로)
+6. `docs/design/` — 기능별 설계 문서(설계 세션이 쓰고 구현 에이전트가 따른다; 벗어나면 문서부터 고친다)
 
 ## 절대 규칙
 - 문제를 해결하면 **같은 커밋에서** `docs/TROUBLESHOOTING.md`에 증상/원인/해결을 추가한다.
