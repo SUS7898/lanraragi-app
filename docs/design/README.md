@@ -10,3 +10,4 @@
 |---|---|
 | `2026-12-continue-reading-long-press.md` | 제안 |
 | `2026-12-server-scan.md` | 제안 |
+| `2026-12-library-back-stack.md` | 제안 |
