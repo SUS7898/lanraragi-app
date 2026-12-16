@@ -359,6 +359,11 @@
 - 원인: 알림 `StateFlow`를 `LaunchedEffect(notice)` 안에서 **먼저** null로 비우면 키가 바뀌어 그 효과(=표시 중인 `showSnackbar`)가 즉시 취소된다.
 - 해결: `showSnackbar`가 끝난 뒤(결과 처리 후)에 `consumeNotice()`. 새 알림이 오면 이전 효과는 취소되고 새 것이 표시된다(`ArchiveQuickSheetHost`).
 
+### K-4. CI에서 `ArchiveQuickControllerTest`가 `ConcurrentModificationException` (커밋 2b105ab)
+- 원인: 요청 기록용 `Collections.synchronizedList`를 `count {}`/`none {}`로 **잠금 없이 순회**하는 동안 MockWebServer 스레드가 즐겨찾기 새로고침 요청을 추가했다.
+  `synchronizedList`는 개별 메서드만 동기화하고 반복(iterator)은 호출자가 잠가야 한다.
+- 해결: 테스트에서 `synchronized(requests) { requests.toList() }` 스냅샷으로만 순회. 새 MockWebServer 테스트도 같은 방식.
+
 ## H. 전체 코드 검토(2026-10-22, v0.1.7)에서 찾아 고친 결함
 
 ### H-1. 양면 보기에서 탭/키 "다음"이 같은 자리에서 멈춤, 마지막 짝의 마지막 페이지에 도달 못 함 (HIGH)

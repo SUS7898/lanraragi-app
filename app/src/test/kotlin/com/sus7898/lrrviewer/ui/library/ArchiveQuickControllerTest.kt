@@ -79,7 +79,10 @@ class ArchiveQuickControllerTest {
 
     private fun controller() = ArchiveQuickController(scope, api, FavoritesRepository(api, settings), progress, settings)
 
-    private fun metadataCalls(id: String) = requests.count { it == "GET /api/archives/$id/metadata" }
+    /** Copy under the list's lock: the server thread may still be adding (favourites refresh). */
+    private fun seen(): List<String> = synchronized(requests) { requests.toList() }
+
+    private fun metadataCalls(id: String) = seen().count { it == "GET /api/archives/$id/metadata" }
 
     private suspend fun waitFor(what: String, cond: () -> Boolean) = withTimeout(5_000) {
         while (!cond()) delay(20)
@@ -147,7 +150,7 @@ class ArchiveQuickControllerTest {
         c.open("x", row = progress.get("x")!!)
         withTimeout(5_000) { c.state.first { it?.archive != null } }
         c.markCompleted()
-        waitFor("PUT progress/20") { "PUT /api/archives/x/progress/20" in requests }
+        waitFor("PUT progress/20") { "PUT /api/archives/x/progress/20" in seen() }
         val done = progress.get("x")!!
         assertEquals(19, done.page)
         assertTrue(done.isCompleted)
@@ -156,7 +159,7 @@ class ArchiveQuickControllerTest {
 
         c.undo()
         waitFor("restored") { runBlocking { progress.get("x") }?.page == 4 }
-        assertEquals(1, requests.count { it.startsWith("PUT /api/archives/x/progress/") }) // server progress is not undone
+        assertEquals(1, seen().count { it.startsWith("PUT /api/archives/x/progress/") }) // server progress is not undone
     }
 
     @Test
@@ -166,9 +169,9 @@ class ArchiveQuickControllerTest {
         val c = controller()
         c.open("x", row = progress.get("x")!!)
         c.markCompleted()
-        waitFor("info read") { "GET /api/info" in requests }
+        waitFor("info read") { "GET /api/info" in seen() }
         delay(200)
-        assertTrue(requests.none { it.startsWith("PUT /api/archives/x/progress/") })
+        assertTrue(seen().none { it.startsWith("PUT /api/archives/x/progress/") })
         assertTrue(progress.get("x")!!.isCompleted)
     }
 
@@ -181,7 +184,7 @@ class ArchiveQuickControllerTest {
         c.markCompleted()
         waitFor("completed") { runBlocking { progress.get("x") }!!.isCompleted }
         delay(200)
-        assertTrue(requests.none { it.startsWith("PUT /api/archives/x/progress/") || it == "GET /api/info" })
+        assertTrue(seen().none { it.startsWith("PUT /api/archives/x/progress/") || it == "GET /api/info" })
     }
 
     @Test
