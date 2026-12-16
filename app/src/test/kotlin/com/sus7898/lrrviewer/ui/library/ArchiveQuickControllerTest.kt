@@ -180,7 +180,7 @@ class ArchiveQuickControllerTest {
     }
 
     @Test
-    fun `a cancelled snackbar is consumed: no undo afterwards, no second showing`() = runBlocking<Unit> {
+    fun `a cancelled snackbar is consumed, so no undo afterwards and no second showing`() = runBlocking<Unit> {
         val c = controller()
         val n = completeX(c)
         c.consumeNotice(n.id) // host left composition mid-snackbar

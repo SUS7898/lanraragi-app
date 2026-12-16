@@ -400,6 +400,7 @@
 - 재스캔 10분 상한이 실제 경과 시간이라, 화면을 떠났다 늦게 돌아오면 바로 "시간 초과" → 폴링한 시간만 센다.
 - 서재: 기록 Flow가 처음엔 빈 목록이라 탭 복귀 첫 프레임에 이어 읽기 줄이 없어 저장·복원 인덱스가 1칸 어긋남 → 앱 수명 `stateIn`(null=미로딩) + 미로딩 중에는 저장·복원 안 함.
 - `ArchiveQuickController`의 `runCatching`이 `CancellationException`을 삼킴 → `attempt`(취소 재던짐).
+- 컴파일 오류 `Name contains illegal characters: :` (커밋 514d8e9): 백틱 테스트 이름에 `:`를 넣음. JVM/DEX 이름 규칙상 백틱 이름에 `: . ; / [ ] < >`는 못 쓴다.
 - `smoke_scan.py`의 `scroll_to("실행")`이 "실행 중 (PID …)"에 먼저 걸려 태깅이 시작되지 않음 → `exact` 인자.
 
 ## H. 전체 코드 검토(2026-10-22, v0.1.7)에서 찾아 고친 결함
