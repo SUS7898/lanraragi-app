@@ -8,6 +8,6 @@
 
 | 문서 | 상태 |
 |---|---|
-| `2026-12-continue-reading-long-press.md` | 구현 중 |
-| `2026-12-server-scan.md` | 구현 중 |
-| `2026-12-library-back-stack.md` | 구현 중 |
+| `2026-12-continue-reading-long-press.md` | 구현됨(v0.1.11 후보, 커밋 2b105ab, 수정 22678ff) |
+| `2026-12-server-scan.md` | 구현됨(v0.1.11 후보, 커밋 9e2fbd7, 수정 f0f571f) |
+| `2026-12-library-back-stack.md` | 구현됨(v0.1.11 후보, 커밋 f4de6f0) |
