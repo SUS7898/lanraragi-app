@@ -4,6 +4,7 @@ import com.sus7898.lrrviewer.data.AppSettings
 import com.sus7898.lrrviewer.data.FavoritesRepository
 import com.sus7898.lrrviewer.data.api.LrrApi
 import com.sus7898.lrrviewer.data.api.LrrAuthInterceptor
+import com.sus7898.lrrviewer.data.api.SearchQuery
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,7 +31,8 @@ class LibraryViewModelTest {
     private lateinit var server: MockWebServer
     private lateinit var api: LrrApi
     private lateinit var settings: MutableStateFlow<AppSettings>
-    private val searchStarts = mutableListOf<String>()
+    private val searchStarts = java.util.Collections.synchronizedList(mutableListOf<String>())
+    private val searchFilters = java.util.Collections.synchronizedList(mutableListOf<String>())
 
     @Before
     fun setUp() {
@@ -42,7 +44,15 @@ class LibraryViewModelTest {
                 return when {
                     url.encodedPath == "/api/search" -> {
                         val start = url.queryParameter("start") ?: "0"
+                        val filter = url.queryParameter("filter").orEmpty()
+                        val category = url.queryParameter("category").orEmpty()
                         searchStarts += start
+                        searchFilters += filter
+                        if (filter.isNotEmpty() || category.isNotEmpty()) {
+                            // Another result set: one row named after the filter / category.
+                            val id = "r-" + filter.ifEmpty { category }
+                            return MockResponse().setBody("""{"data":[{"arcid":"$id"}],"recordsFiltered":1,"recordsTotal":5}""")
+                        }
                         // Page 1: 3 raw rows, one malformed (no arcid) -> 2 decoded + 1 skipped. Page 2: 2 rows.
                         val data = if (start == "0") """[{"arcid":"a"},{"title":"broken"},{"arcid":"b"}]""" else """[{"arcid":"c"},{"arcid":"d"}]"""
                         MockResponse().setBody("""{"data":$data,"recordsFiltered":5,"recordsTotal":5}""")
@@ -89,5 +99,133 @@ class LibraryViewModelTest {
         vm.clearAll()
         assertTrue(!vm.state.value.hasActiveFilters)
         assertEquals("", vm.state.value.searchText)
+    }
+
+    // ------------------------------------------------------------------ view stack (docs/design/2026-12-library-back-stack.md)
+
+    private suspend fun loaded(vm: LibraryViewModel, first: String) =
+        withTimeout(10_000) { vm.state.first { !it.loading && !it.refreshing && it.items.firstOrNull()?.arcid == first } }
+
+    @Test
+    fun `search then Back restores query, items, counts and scroll without a request`() = runBlocking {
+        val vm = LibraryViewModel(api, settings, FavoritesRepository(api, settings))
+        loaded(vm, "a")
+        vm.loadMore()
+        withTimeout(10_000) { vm.state.first { it.items.size == 4 } }
+        vm.snapshotScroll(3, 42)
+
+        vm.onSearchTextChange("artist:foo")
+        vm.submitSearch()
+        loaded(vm, "r-artist:foo")
+        assertTrue(vm.state.value.canGoBack)
+        val requests = searchStarts.size
+
+        assertTrue(vm.goBack())
+        val s = vm.state.value
+        assertEquals("", s.query.filter)
+        assertEquals("", s.searchText)
+        assertEquals(listOf("a", "b", "c", "d"), s.items.map { it.arcid })
+        assertEquals(5, s.filtered)
+        assertEquals(1, s.skipped)
+        assertTrue(s.endReached)
+        assertEquals(3 to 42, s.pendingScroll)
+        assertTrue(!s.canGoBack)
+        assertEquals(requests, searchStarts.size) // nothing fetched again
+        vm.scrollRestored()
+        assertEquals(null, vm.state.value.pendingScroll)
+    }
+
+    @Test
+    fun `submitting the same search again does not push`() = runBlocking {
+        val vm = LibraryViewModel(api, settings, FavoritesRepository(api, settings))
+        loaded(vm, "a")
+        vm.onSearchTextChange("x")
+        vm.submitSearch()
+        loaded(vm, "r-x")
+        vm.submitSearch()
+        loaded(vm, "r-x")
+        assertEquals(1, vm.backStackSize)
+    }
+
+    @Test
+    fun `changing the sort order does not push`() = runBlocking {
+        val vm = LibraryViewModel(api, settings, FavoritesRepository(api, settings))
+        loaded(vm, "a")
+        vm.setQuery(vm.state.value.query.copy(sortBy = "title"))
+        vm.setQuery(vm.state.value.query.copy(order = "asc"))
+        vm.setMinRating(3)
+        assertEquals(0, vm.backStackSize)
+        assertTrue(!vm.state.value.canGoBack)
+    }
+
+    @Test
+    fun `stack keeps at most ten views, dropping the oldest`() = runBlocking {
+        val vm = LibraryViewModel(api, settings, FavoritesRepository(api, settings))
+        loaded(vm, "a")
+        for (i in 1..12) {
+            vm.onSearchTextChange("q$i")
+            vm.submitSearch()
+            loaded(vm, "r-q$i")
+        }
+        assertEquals(LibraryViewModel.MAX_BACK_STACK, vm.backStackSize)
+        // Newest saved view is q11; the oldest left is q2 (the plain library and q1 were dropped).
+        assertTrue(vm.goBack())
+        assertEquals("q11", vm.state.value.query.filter)
+        repeat(9) { assertTrue(vm.goBack()) }
+        assertEquals("q2", vm.state.value.query.filter)
+        assertTrue(!vm.goBack())
+    }
+
+    @Test
+    fun `goBack with an empty stack returns false`() = runBlocking {
+        val vm = LibraryViewModel(api, settings, FavoritesRepository(api, settings))
+        loaded(vm, "a")
+        assertTrue(!vm.goBack())
+        assertTrue(!vm.state.value.canGoBack)
+    }
+
+    @Test
+    fun `tag search request pushes and Back returns to the library`() = runBlocking {
+        val vm = LibraryViewModel(api, settings, FavoritesRepository(api, settings))
+        loaded(vm, "a")
+        vm.applyRequest(LibraryRequest.Search("artist:bar"))
+        loaded(vm, "r-artist:bar")
+        assertEquals("artist:bar", vm.state.value.searchText)
+        assertTrue(vm.goBack())
+        assertEquals("", vm.state.value.searchText)
+        assertEquals("a", vm.state.value.items.first().arcid)
+    }
+
+    @Test
+    fun `category change pushes, clearing the search box does not`() = runBlocking {
+        val vm = LibraryViewModel(api, settings, FavoritesRepository(api, settings))
+        loaded(vm, "a")
+        vm.setQuery(vm.state.value.query.copy(category = "SET_1"))
+        loaded(vm, "r-SET_1")
+        assertEquals(1, vm.backStackSize)
+        vm.onSearchTextChange("y")
+        vm.submitSearch()
+        loaded(vm, "r-y")
+        vm.clearSearch()
+        loaded(vm, "r-SET_1")
+        assertEquals(2, vm.backStackSize)
+    }
+
+    @Test
+    fun `isNavigational table`() {
+        val q = SearchQuery()
+        val cases = listOf(
+            q.copy(filter = "x") to true,
+            q.copy(category = "SET_1") to true,
+            q.copy(sortBy = "title") to false,
+            q.copy(order = "asc") to false,
+            q.copy(minRating = 4) to false,
+            q.copy(newOnly = true) to false,
+            q.copy(untaggedOnly = true) to false,
+            q.copy(hideCompleted = true) to false,
+            q.copy(groupTanks = false) to false,
+            q to false,
+        )
+        cases.forEach { (new, expected) -> assertEquals(new.toString(), expected, LibraryViewModel.isNavigational(q, new)) }
     }
 }

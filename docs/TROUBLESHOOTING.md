@@ -344,6 +344,17 @@
 - 해결: API 30+에서 다음 실행 때 `getHistoricalProcessExitReasons`로 네이티브 크래시·ANR·화면에 떠 있을 때의 강제 종료를 찾아 설정 → 정보 → 최근 크래시 로그에 남긴다. 사용자가 adb 없이 원인을 알려 줄 수 있다.
   `adb shell kill -11 <pid>`로 "네이티브 크래시" 기록을 확인.
 
+## K. v0.1.11 구현 메모 (2026-12-16, 클라우드 세션 — 빌드는 CI로만 확인)
+
+### K-1. `ArrayDeque.removeFirst()`/`removeLast()`는 compileSdk 35에서 NewApi 위험
+- 원인: Android 15(API 35)의 `java.util.List`에 `removeFirst/removeLast`가 생겼다. Kotlin 컬렉션에서 이 이름을 부르면 상황에 따라 JDK 메서드로
+  해석되어 API 28~34 기기에서 `NoSuchMethodError`가 날 수 있고 린트가 NewApi로 잡는다.
+- 대응: 서재 보기 스택은 `removeAt(0)`과 `removeLastOrNull()`(Kotlin 전용)만 쓴다. 새 코드도 같은 규칙.
+
+### K-2. 서재: 새 검색 결과가 옛 스크롤 위치(중간)에서 보임
+- 증상(코드 확인): 키가 `arcid`인 격자에서 항목 목록이 통째로 바뀌면 `LazyGridState`가 옛 인덱스를 그대로 써서 새 결과의 중간을 보여 준다.
+- 해결: 보기 스택에 push할 때 `pendingScroll = -1 to 0`(헤더 위, 맨 위)으로 한 번 스크롤. 복원 때는 저장한 (index, offset)으로.
+
 ## H. 전체 코드 검토(2026-10-22, v0.1.7)에서 찾아 고친 결함
 
 ### H-1. 양면 보기에서 탭/키 "다음"이 같은 자리에서 멈춤, 마지막 짝의 마지막 페이지에 도달 못 함 (HIGH)

@@ -31,6 +31,7 @@ import com.sus7898.lrrviewer.ui.common.rememberResumeTick
 import com.sus7898.lrrviewer.ui.detail.ArchiveDetailScreen
 import com.sus7898.lrrviewer.ui.detail.PageOverviewScreen
 import com.sus7898.lrrviewer.ui.home.HomeScreen
+import com.sus7898.lrrviewer.ui.library.LibraryRequest
 import com.sus7898.lrrviewer.ui.reader.ReaderScreen
 import com.sus7898.lrrviewer.ui.settings.CategoryOrderScreen
 import com.sus7898.lrrviewer.ui.settings.ServerSetupScreen
@@ -79,7 +80,7 @@ fun AppRoot(graph: AppGraph, settings: AppSettings) {
                 onOpenArchive = { other -> navController.navigate(ArchiveRoute(other)) },
                 onOpenPages = { navController.navigate(PagesRoute(route.id)) },
                 onSearchTag = { tag ->
-                    graph.pendingLibrarySearch.value = tag
+                    graph.pendingLibraryRequest.value = LibraryRequest.Search(tag)
                     navController.popBackStack<HomeRoute>(inclusive = false)
                 },
             )

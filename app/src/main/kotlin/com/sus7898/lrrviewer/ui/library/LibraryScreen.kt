@@ -60,7 +60,7 @@ fun LibraryScreen(graph: AppGraph, onOpenArchive: (String) -> Unit, onOpenReader
     val state by vm.state.collectAsStateWithLifecycle()
     val settings by graph.settingsState.collectAsStateWithLifecycle()
     val manualOrder by graph.categoryOrder.order.collectAsStateWithLifecycle(initialValue = emptyList())
-    val pendingSearch by graph.pendingLibrarySearch.collectAsStateWithLifecycle()
+    val pendingRequest by graph.pendingLibraryRequest.collectAsStateWithLifecycle()
     val focusManager = LocalFocusManager.current
     val gridState = rememberLazyGridState()
     val snackbar = remember { SnackbarHostState() }
@@ -75,19 +75,38 @@ fun LibraryScreen(graph: AppGraph, onOpenArchive: (String) -> Unit, onOpenReader
     var quickArchiveId by remember { mutableStateOf<String?>(null) }
     val suggestions = remember(state.tagStats, state.searchText) { SearchSuggest.suggest(state.tagStats, state.searchText) }
 
-    // Back = clear search/filters first; only an unfiltered library lets Back leave the app.
-    BackHandler(enabled = state.hasActiveFilters) {
-        focusManager.clearFocus()
-        vm.clearAll()
+    // The continue-reading row is item 0 of the grid when shown; scroll positions are stored without it.
+    val showContinueReading = settings.showContinueReading && !state.hasActiveFilters && continueReading.isNotEmpty()
+    val headerCount by rememberUpdatedState(if (showContinueReading) 1 else 0)
+
+    // Back = the previous library view first (before a search / tag / category change), then clear the filters;
+    // only an unfiltered library with no saved view lets Back leave the app.
+    BackHandler(enabled = state.canGoBack || state.hasActiveFilters) {
+        focusManager.clearFocus() // no keyboard popping up for a restored search text
+        if (!vm.goBack()) vm.clearAll()
+    }
+
+    LaunchedEffect(gridState) {
+        snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
+            .distinctUntilChanged()
+            .collect { (index, offset) -> vm.snapshotScroll(index - headerCount, offset) }
+    }
+
+    LaunchedEffect(state.restoreToken) {
+        val (index, offset) = state.pendingScroll ?: return@LaunchedEffect
+        val target = (index + headerCount).coerceAtLeast(0)
+        // A position inside a header that is gone now: the top of the first item instead.
+        gridState.scrollToItem(target, if (index < 0 && headerCount == 0) 0 else offset)
+        vm.scrollRestored()
     }
 
     // Coming back from the detail screen: pick up hearts toggled there.
     LaunchedEffect(Unit) { vm.refreshFavorites() }
 
-    LaunchedEffect(pendingSearch) {
-        pendingSearch?.let { tag ->
-            vm.searchTag(tag)
-            graph.pendingLibrarySearch.value = null
+    LaunchedEffect(pendingRequest) {
+        pendingRequest?.let { request ->
+            graph.pendingLibraryRequest.value = null
+            vm.applyRequest(request)
         }
     }
 
@@ -188,7 +207,7 @@ fun LibraryScreen(graph: AppGraph, onOpenArchive: (String) -> Unit, onOpenReader
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        if (settings.showContinueReading && !state.hasActiveFilters && continueReading.isNotEmpty()) {
+                        if (showContinueReading) {
                             item(span = { GridItemSpan(maxLineSpan) }, key = "continue_reading") {
                                 ContinueReadingRow(
                                     entries = continueReading,

@@ -53,6 +53,15 @@ class LibraryViewModel(
         val tagStats: List<TagStat> = emptyList(),
         /** arcid of a card whose quick action is running. */
         val busyId: String? = null,
+        /** A previous view (before a search / tag / category change) can be restored with Back. */
+        val canGoBack: Boolean = false,
+        /** Bumped whenever [pendingScroll] is set; the screen scrolls once per token. */
+        val restoreToken: Int = 0,
+        /**
+         * (item index without the continue-reading header, offset) to scroll to once: after a view was restored, or -1 to 0
+         * (the very top) when a new view was opened.
+         */
+        val pendingScroll: Pair<Int, Int>? = null,
     ) {
         val favoritesOnly: Boolean get() = bookmarkCategoryId != null && query.category == bookmarkCategoryId
 
@@ -61,6 +70,25 @@ class LibraryViewModel(
             get() = searchText.isNotEmpty() || query.filter.isNotEmpty() || query.category.isNotEmpty() ||
                 query.newOnly || query.untaggedOnly || query.hideCompleted || query.hasRatingFilter
     }
+
+    /**
+     * Everything needed to show a previous library view again without a network request (see
+     * docs/design/2026-12-library-back-stack.md). Kept in memory only; a process restart starts with an empty stack.
+     */
+    data class LibraryView(
+        val query: SearchQuery,
+        val searchText: String,
+        val items: List<Archive>,
+        val filtered: Int,
+        val total: Int,
+        val skipped: Int,
+        val endReached: Boolean,
+        val nextStart: Int,
+        val firstVisibleIndex: Int,
+        val firstVisibleOffset: Int,
+        /** False when the view was still loading (or had failed) when it was left: refresh it after restoring. */
+        val complete: Boolean,
+    )
 
     private val _state = MutableStateFlow(UiState(query = SearchQuery(groupTanks = settings.value.groupByTankoubon)))
     val state = _state.asStateFlow()
@@ -72,6 +100,13 @@ class LibraryViewModel(
     /** Server offset of the next page: raw rows fetched so far (decoded + skipped), not `items.size`. */
     private var nextStart = 0
 
+    /** Previous views, newest last; at most [MAX_BACK_STACK]. */
+    private val backStack = ArrayDeque<LibraryView>()
+
+    /** Scroll position of the current view, reported by the screen whenever it changes. */
+    private var scrollIndex = 0
+    private var scrollOffset = 0
+
     init {
         refresh()
         loadServerData()
@@ -81,6 +116,9 @@ class LibraryViewModel(
                 .distinctUntilChanged()
                 .drop(1)
                 .collect { (_, _, groupTanks) ->
+                    // Another server (or grouping): saved views and their items belong to the old one.
+                    backStack.clear()
+                    _state.update { it.copy(canGoBack = false, pendingScroll = null) }
                     favorites.reset()
                     tagStatsRequested = false
                     _state.update { it.copy(query = it.query.copy(groupTanks = groupTanks), tagStats = emptyList()) }
@@ -103,9 +141,10 @@ class LibraryViewModel(
         setQuery(_state.value.query.copy(filter = text))
     }
 
+    /** The ✕ in the search box: not a navigation (Back still returns to the views before the search). */
     fun clearSearch() {
         _state.update { it.copy(searchText = "") }
-        setQuery(_state.value.query.copy(filter = ""))
+        setQuery(_state.value.query.copy(filter = ""), push = false)
     }
 
     /** Runs a recent search again. */
@@ -114,10 +153,10 @@ class LibraryViewModel(
         submitSearch()
     }
 
-    /** Back button: drop every filter and the search text, back to the plain library. */
+    /** Back with an empty view stack: drop every filter and the search text, back to the plain library. */
     fun clearAll() {
         _state.update { it.copy(searchText = "") }
-        setQuery(SearchQuery(groupTanks = settings.value.groupByTankoubon))
+        setQuery(SearchQuery(groupTanks = settings.value.groupByTankoubon), push = false)
     }
 
     /** Search for a tag coming from another screen (e.g. tapping a tag chip in the detail view). */
@@ -126,10 +165,92 @@ class LibraryViewModel(
         submitSearch()
     }
 
-    fun setQuery(query: SearchQuery) {
+    /** Applies a request made on another screen ([LibraryRequest]). */
+    fun applyRequest(request: LibraryRequest) {
+        when (request) {
+            is LibraryRequest.Search -> searchTag(request.text)
+        }
+    }
+
+    /**
+     * Changes the query and reloads. A navigational change ([isNavigational]: search, category, favourites) first saves
+     * the current view so Back can restore it; adjustments (sort, rating, chips) do not.
+     */
+    fun setQuery(query: SearchQuery, push: Boolean = isNavigational(_state.value.query, query)) {
+        if (push && query != _state.value.query) pushCurrentView()
         _state.update { it.copy(query = query) }
         refresh()
     }
+
+    /** Remembers the current scroll position (item index without the continue-reading header, -1 = the header; offset). */
+    fun snapshotScroll(index: Int, offset: Int) {
+        scrollIndex = index
+        scrollOffset = offset
+    }
+
+    /** The screen has scrolled to [UiState.pendingScroll]. */
+    fun scrollRestored() = _state.update { it.copy(pendingScroll = null) }
+
+    /**
+     * Back: restores the previous view (query, search text, items, counts, scroll position) without a network request.
+     * Returns false when there is none; the caller then clears the filters or leaves the app.
+     */
+    fun goBack(): Boolean {
+        val view = backStack.removeLastOrNull() ?: return false
+        loadJob?.cancel()
+        moreJob?.cancel()
+        nextStart = view.nextStart
+        scrollIndex = view.firstVisibleIndex
+        scrollOffset = view.firstVisibleOffset
+        _state.update {
+            it.copy(
+                query = view.query,
+                searchText = view.searchText,
+                items = view.items,
+                filtered = view.filtered,
+                total = view.total,
+                skipped = view.skipped,
+                endReached = view.endReached,
+                loading = false,
+                refreshing = false,
+                loadingMore = false,
+                error = null,
+                canGoBack = backStack.isNotEmpty(),
+                restoreToken = it.restoreToken + 1,
+                pendingScroll = view.firstVisibleIndex to view.firstVisibleOffset,
+            )
+        }
+        if (!view.complete) refresh()
+        return true
+    }
+
+    private fun pushCurrentView() {
+        val s = _state.value
+        backStack.addLast(
+            LibraryView(
+                query = s.query,
+                searchText = s.query.filter, // what the shown results were searched with, not half-typed text
+                items = s.items,
+                filtered = s.filtered,
+                total = s.total,
+                skipped = s.skipped,
+                endReached = s.endReached,
+                nextStart = nextStart,
+                firstVisibleIndex = scrollIndex,
+                firstVisibleOffset = scrollOffset,
+                complete = !s.loading && !s.refreshing && s.error == null,
+            ),
+        )
+        while (backStack.size > MAX_BACK_STACK) backStack.removeAt(0) // not removeFirst(): NewApi on API < 35
+        // The new view starts at the very top (-1 = above the first item, i.e. the header when there is one).
+        // Otherwise the grid would keep the old index and show the middle of the new results.
+        scrollIndex = -1
+        scrollOffset = 0
+        _state.update { it.copy(canGoBack = true, restoreToken = it.restoreToken + 1, pendingScroll = -1 to 0) }
+    }
+
+    /** Number of saved views (tests). */
+    internal val backStackSize: Int get() = backStack.size
 
     fun toggleFavoritesOnly() {
         val id = _state.value.bookmarkCategoryId ?: return
@@ -261,5 +382,17 @@ class LibraryViewModel(
             favorites.refresh(categories)
             runCatching { api.info() }.onSuccess { i -> _state.update { it.copy(serverInfo = i) } }
         }
+    }
+
+    companion object {
+        const val MAX_BACK_STACK = 10
+
+        /**
+         * True when going from [old] to [new] is a "move" to another result set that Back should undo: a different search,
+         * category or favourites view. Sort order, view mode, the rating minimum and the NEW / untagged / hide-completed chips
+         * adjust the same set and are undone by tapping them again. Keep every such rule here.
+         */
+        fun isNavigational(old: SearchQuery, new: SearchQuery): Boolean =
+            old.filter != new.filter || old.category != new.category
     }
 }

@@ -18,6 +18,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -41,8 +42,10 @@ fun HomeScreen(
     onOpenCategoryOrder: () -> Unit,
 ) {
     var tab by rememberSaveable { mutableStateOf(HomeTab.LIBRARY) }
-    val pendingSearch by graph.pendingLibrarySearch.collectAsStateWithLifecycle()
-    LaunchedEffect(pendingSearch) { if (pendingSearch != null) tab = HomeTab.LIBRARY }
+    val pendingRequest by graph.pendingLibraryRequest.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingRequest) { if (pendingRequest != null) tab = HomeTab.LIBRARY }
+    // Keeps each tab's saveable UI state (library scroll position, ...) while another tab is shown.
+    val tabStates = rememberSaveableStateHolder()
 
     // Back from 기록/설정 returns to the library; the library itself clears its filters before the app exits.
     BackHandler(enabled = tab != HomeTab.LIBRARY) { tab = HomeTab.LIBRARY }
@@ -62,10 +65,12 @@ fun HomeScreen(
         },
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
-            when (tab) {
-                HomeTab.LIBRARY -> LibraryScreen(graph = graph, onOpenArchive = onOpenArchive, onOpenReader = onOpenReader)
-                HomeTab.HISTORY -> HistoryScreen(graph = graph, onOpenArchive = onOpenArchive, onOpenReader = onOpenReader)
-                HomeTab.SETTINGS -> SettingsScreen(graph = graph, onOpenCategoryOrder = onOpenCategoryOrder)
+            tabStates.SaveableStateProvider(tab.name) {
+                when (tab) {
+                    HomeTab.LIBRARY -> LibraryScreen(graph = graph, onOpenArchive = onOpenArchive, onOpenReader = onOpenReader)
+                    HomeTab.HISTORY -> HistoryScreen(graph = graph, onOpenArchive = onOpenArchive, onOpenReader = onOpenReader)
+                    HomeTab.SETTINGS -> SettingsScreen(graph = graph, onOpenCategoryOrder = onOpenCategoryOrder)
+                }
             }
         }
     }

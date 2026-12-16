@@ -21,6 +21,7 @@ import com.sus7898.lrrviewer.data.api.LrrApi
 import com.sus7898.lrrviewer.data.api.LrrAuthInterceptor
 import com.sus7898.lrrviewer.data.db.AppDatabase
 import com.sus7898.lrrviewer.data.sync.SyncManager
+import com.sus7898.lrrviewer.ui.library.LibraryRequest
 import com.sus7898.lrrviewer.ui.reader.ReaderViewModel
 import com.sus7898.lrrviewer.update.UpdateManager
 import kotlinx.coroutines.CoroutineScope
@@ -111,6 +112,6 @@ class AppGraph(private val app: Application) {
     /** App lock (biometric / screen lock) state; see AppLock and ui/lock/LockScreen. */
     val appLock = AppLock(settingsState)
 
-    /** A tag search requested from another screen; the library consumes and clears it. */
-    val pendingLibrarySearch = MutableStateFlow<String?>(null)
+    /** A library change (tag search, ...) requested from another screen; the library consumes and clears it. */
+    val pendingLibraryRequest = MutableStateFlow<LibraryRequest?>(null)
 }
