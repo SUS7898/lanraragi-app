@@ -192,7 +192,9 @@ v0.1.5: 동기화 파일·백업 · 카드 빠른 메뉴 · 리더 마지막 페
    첫 자체 업데이트는 "알 수 없는 앱 설치" 권한 1회 허용 + 시스템 확인 화면.
 - 디버그 빌드는 `applicationId`에 `.debug` 접미사 → 릴리스 APK와 패키지가 달라 업데이트 불가(의도).
 - 버전 번호는 **태그에서 파생**(`-PappVersionName/-PappVersionCode`), 코드에 하드코딩하지 않음.
-  versionCode = major*1_000_000 + minor*1_000 + patch.
+  versionCode = major*1_000_000 + minor*1_000 + patch. 접미사(`-beta.1`) 태그는 정식판과 versionCode가 겹치므로 릴리스하지 않는다.
+- 릴리스 워크플로는 `checks`(비밀 없음) → `build`(서명, Environment `release`) → `publish`(쓰기 권한)로 나뉜다. 앱이 기대하는 자산은
+  `.apk` 하나와 `SHA256SUMS.txt`이므로 파일 이름을 바꾸지 않는다. 태그 없이 시험하려면 `dry_run`(TROUBLESHOOTING §L).
 
 ## 7. 서명/설치 경고에 대한 사실
 - Play 미배포 앱은 Android가 "출처를 알 수 없는 앱" 1회 허용(설치 주체 앱별) 및 Play Protect
@@ -208,10 +210,10 @@ v0.1.5: 동기화 파일·백업 · 카드 빠른 메뉴 · 리더 마지막 페
 - API 키: Android Keystore AES-256-GCM(`SecureStore`)으로 암호화해 DataStore에 저장.
 - 네트워크 보안 구성: 시스템 CA + **사용자 설치 CA** 신뢰(자체 서명 HTTPS NAS 지원), 평문 허용
   (LAN 전제) + 앱 설정으로 차단 가능. 외부 노출 서버는 HTTPS 권고(UI 경고).
-- 컴포넌트 노출 최소: 런처 Activity만 exported, `taskAffinity=""`(태스크 하이재킹 완화). FileProvider는 `cache/updates/`만.
+- 컴포넌트 노출 최소: 런처 Activity만 exported, `taskAffinity=""`(태스크 하이재킹 완화). FileProvider는 페이지 공유용 `cache/share/`만.
 - R8 minify + 리소스 축소, `dependenciesInfo` 비활성(Play 전용 암호화 블롭 제거).
 - CI: CodeQL, Trivy(의존성/시크릿/설정), gitleaks, Android Lint(SARIF), mobsfscan,
-  Dependency Review. Release 워크플로는 Trivy CRITICAL/HIGH(수정판 존재)에서 중단.
+  Dependency Review. Release 워크플로는 Trivy CRITICAL/HIGH(수정판 존재)에서 중단. 액션은 전부 커밋 SHA로 고정(TROUBLESHOOTING §L-2).
 
 ## 9. 버전 핀 이유
 클라우드 세션에서 로컬 빌드가 안 되므로 "확실히 존재하고 서로 호환되는" 조합을 고정했다.

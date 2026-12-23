@@ -403,6 +403,57 @@
 - 컴파일 오류 `Name contains illegal characters: :` (커밋 514d8e9): 백틱 테스트 이름에 `:`를 넣음. JVM/DEX 이름 규칙상 백틱 이름에 `: . ; / [ ] < >`는 못 쓴다.
 - `smoke_scan.py`의 `scroll_to("실행")`이 "실행 중 (PID …)"에 먼저 걸려 태깅이 시작되지 않음 → `exact` 인자.
 
+## L. 릴리스 CI 강화 (묶음 R, 2026-12-23)
+
+### L-1. 무엇이 문제였고 어떻게 바꿨나
+- 문제: 서명 키스토어·비밀번호가 태그로만 고정된 서드파티 액션과 **같은 잡**에 있었고 그 잡이 `contents: write`였다. 액션 태그가 바꿔치기되면
+  키가 새고, 새어 나간 키로 서명한 APK는 앱의 서명 검사를 통과한다.
+- `release.yml`을 셋으로 나눴다. 서명 키와 게시 권한을 함께 가진 잡이 없다.
+  | 잡 | 권한 | 비밀 | 하는 일 |
+  |---|---|---|---|
+  | `checks` | `contents: read` | 없음 | 버전 확인, 단위 테스트, 의존성 잠금, Trivy |
+  | `build` | `contents: read`, Environment `release` | 서명 4개 | 서명 빌드·검증, `release-dist` 아티팩트. Gradle 캐시 끔 |
+  | `publish` | `contents: write` | 없음 | 체크섬 재확인 후 GitHub Release 게시 |
+- `build`는 `checks`가 검사한 **커밋 SHA**를 받는다(그 사이 태그가 옮겨져도 같은 코드). 모든 checkout은 `persist-credentials: false`.
+- 서명 검증에 "키스토어의 인증서 지문 = APK의 인증서 지문"을 추가했다. `app/build.gradle.kts`는 키스토어가 없으면 **디버그 키로 조용히 대체**하므로
+  v3 `true`(§C-10)만으로는 엉뚱한 키로 서명된 APK를 못 거른다.
+- 태그는 `vX.Y.Z`만. `-beta.1` 같은 접미사는 정식판과 versionCode가 같아 정식판 갱신을 막는다(M2). 접미사 태그를 push하면 워크플로가 **아예 시작되지
+  않고**(필터), 수동 실행에 넣으면 오류로 끝난다. 숫자는 `10#`으로 읽는다(`v0.1.08`이 bash에서 8진수 오류가 되는 것 방지).
+
+### L-2. 액션 SHA 고정
+- 모든 `uses:`는 `@<40자 SHA> # vX.Y.Z`. SHA는 `git ls-remote https://github.com/<o>/<r> 'refs/tags/*'`로 얻고, 주석 있는 태그는 `^{}` 줄의 값(커밋)을 쓴다.
+  Dependabot(github-actions, 7일 대기)이 SHA와 주석을 함께 올린다. 점검: `grep -rn 'uses:' .github/workflows | grep -vE '@[0-9a-f]{40} # v'`가 비어야 한다.
+- **Trivy(GHSA-69fq-xp46-6x23, 2026-03-19~20)**: 권고문에 따르면 `trivy-action` 태그 0.0.1~0.34.2와 `setup-trivy`가 악성 커밋으로 바뀌었고 trivy v0.69.4 바이너리도 오염됐다.
+  안전하다고 명시된 것은 `trivy-action` 0.35.0, `setup-trivy` v0.2.6, trivy v0.69.2·v0.69.3.
+  - 고정한 것: `trivy-action` **v0.36.0 → `ed142fd0673e97e23eac54620cfb913e5ce36c25`**.
+  - 고른 근거: 사고 한 달 뒤(커밋·태그 2026-04-22) 나온 버전으로 영향 범위 밖, 커밋이 `master` 이력에 있음(`git merge-base --is-ancestor`), 안에서 부르는 액션도
+    전부 SHA 고정(`setup-trivy@3fb12ec1…` = 권고문의 안전판 v0.2.6), 기본 trivy는 v0.70.0. 한계: 저장소 이력과 권고문으로 판단한 것이지 코드 전체를 감사한 것은 아니다.
+- `setup-gradle` v6의 기본 캐시(`enhanced`)는 비공개 소스 구성 요소라 MIT인 `cache-provider: basic`을 쓴다.
+- `action-gh-release`는 최신 v3.1.0(2026-12-16)이 업로드 동작을 크게 바꾼 직후라 v3.0.6으로 고정했다(이 액션은 모의 실행으로 시험할 수 없다).
+- Gradle 배포본도 `distributionSha256Sum`으로 고정했다. `services.gradle.org`의 `.sha256`은 `downloads.gradle.org`로 넘어가 클라우드 세션에서 403 →
+  공식 목록 <https://gradle.org/release-checksums/>에서 확인했다. Gradle을 올릴 때는 이 줄도 함께 바꾼다(안 바꾸면 빌드가 바로 실패).
+
+### L-3. 보안 스캔이 조용히 멈추던 것 (L11)
+- CodeQL `init`/`analyze`의 `continue-on-error`와 mobsfscan의 `|| true`를 없앴다. 실패를 눈감아 주는 것은 code scanning으로의 SARIF **업로드**뿐이다(CodeQL은 분석과 업로드를 별도 단계로 분리).
+- mobsfscan은 1.2.0으로 고정. 발견과 고장 모두 종료 코드 1이라 `--no-fail`로 발견은 통과시키고 고장만 실패시킨다. semgrep이 없거나 실패하면 **종료 코드 0**에
+  JSON `errors`에만 남으므로 그 필드도 검사한다(로컬 venv에서 재현: `bin`이 PATH에 없으면 Kotlin 규칙이 통째로 빠진다).
+- 이렇게 해서 드러난 것: ERROR `android_kotlin_intent_redirection`(`InstallResultReceiver.kt`)이 이전 실행에서도 나오고 있었지만 아무도 알 수 없었다.
+  수신기는 `exported=false`이고 `PackageInstaller`가 준 확인 인텐트를 여는 표준 방식이라 오탐으로 판단. `.mobsf` 정리는 BACKLOG P2-6에 남김(지금은 경고로 표시).
+
+### L-4. 모의 실행 (태그·실제 키 없이 파이프라인 전체 시험)
+- Actions → Release → Run workflow → 브랜치 선택, `dry_run` 체크. 또는
+  `gh api -X POST repos/SUS7898/lanraragi-app/actions/workflows/release.yml/dispatches -f ref=<브랜치> -f 'inputs[dry_run]=true'`.
+- 다른 점은 셋뿐: 하루짜리 임시 키로 서명, Environment `release`를 쓰지 않음(승인 대기·비밀 없음), `publish`를 건너뛰고 게시할 파일 목록만 출력.
+- `release.yml`이나 액션 핀을 바꾸면 태그 전에 한 번 돌린다. `publish` 잡(다운로드·게시)은 모의 실행으로 확인되지 않는다.
+
+### L-5. 사용자가 GitHub에서 할 일 (코드로 못 하는 것)
+1. Settings → Environments → **`release`** 생성, Required reviewers = 본인("Prevent self-review"는 끔). 만들기 전에 태그를 push하면 GitHub가 보호 규칙 없는 `release`를 자동으로 만든다.
+2. 서명 비밀 4개를 그 Environment secrets에 등록하고 **저장소 수준의 같은 비밀은 삭제**. 값을 다시 볼 수는 없으므로 보관해 둔 키스토어에서 새로 넣는다. 삭제 전까지는 저장소 비밀로도 동작하지만 다른 워크플로가 읽을 수 있다.
+3. Settings → Rules → Rulesets → 태그 ruleset `v*`: 수정·삭제 금지(생성은 본인만).
+4. Settings → General → Releases → **immutable releases** 켜기.
+5. 계정 2FA/패스키 확인.
+6. 키스토어(`.jks`)와 비밀번호의 오프라인 백업 확인. 잃으면 기존 설치본을 갱신할 수 없다.
+
 ## H. 전체 코드 검토(2026-10-22, v0.1.7)에서 찾아 고친 결함
 
 ### H-1. 양면 보기에서 탭/키 "다음"이 같은 자리에서 멈춤, 마지막 짝의 마지막 페이지에 도달 못 함 (HIGH)

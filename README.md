@@ -48,7 +48,10 @@ scripts/generate-keystore.sh            # release.jks 생성 + GitHub Secrets �
 ```
 키스토어가 바뀌면 기존 설치본 위에 업데이트할 수 없습니다(삭제 후 재설치 필요). 안전한 곳에 백업하세요.
 
-### 2) GitHub 저장소 Secrets 등록 (Settings → Secrets and variables → Actions)
+### 2) 서명 비밀 등록 (Settings → Environments → `release` → Environment secrets)
+Environment `release`를 만들고 Required reviewers에 본인을 넣은 뒤 등록합니다. 저장소 수준에 같은 이름의 비밀이 있으면 옮긴 뒤 지웁니다
+(나머지 권장 설정은 `docs/TROUBLESHOOTING.md` §L-5).
+
 | Secret | 값 |
 |---|---|
 | `KEYSTORE_BASE64` | `base64 -w0 release.jks` 출력 |
@@ -56,13 +59,16 @@ scripts/generate-keystore.sh            # release.jks 생성 + GitHub Secrets �
 | `KEY_ALIAS` | 키 별칭 (스크립트 기본값 `lrrviewer`) |
 | `KEY_PASSWORD` | 키 비밀번호 |
 
-### 3) 태그를 푸시하면 끝
+### 3) (선택) 모의 실행
+Actions → Release → Run workflow에서 `dry_run`을 켜면 임시 키로 서명·검증까지 하고 게시는 하지 않습니다. 워크플로를 고쳤을 때 태그 전에 돌립니다.
+
+### 4) 태그를 푸시하고 승인
 ```bash
 git tag v0.1.0
 git push origin v0.1.0
 ```
-`Release` 워크플로가 테스트 → Trivy 취약점 게이트 → 서명 빌드 → `apksigner verify` → `SHA256SUMS.txt` 생성 →
-GitHub Release 게시까지 수행합니다. 앱의 versionName/versionCode는 태그에서 자동 계산됩니다
+`Release` 워크플로가 테스트 → Trivy 취약점 게이트 → (Environment 승인) → 서명 빌드 → `apksigner verify` → `SHA256SUMS.txt` 생성 →
+GitHub Release 게시까지 수행합니다. 태그는 `vX.Y.Z`만 되며 `-beta.1` 같은 접미사가 붙으면 릴리스되지 않습니다. 앱의 versionName/versionCode는 태그에서 자동 계산됩니다
 (`v1.2.3` → `1.2.3`, code `1002003`). 코드에 버전을 적을 필요가 없습니다.
 
 ### 로컬 빌드 (Android Studio / PC)

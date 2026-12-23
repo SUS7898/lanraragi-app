@@ -9,6 +9,13 @@
 ## 자동 점검
 `.github/workflows/security.yml` — CodeQL, Trivy(의존성/시크릿/설정), gitleaks, Android Lint, mobsfscan,
 Dependency Review. `release.yml`은 Trivy에서 수정판이 있는 CRITICAL/HIGH 취약점이 있으면 릴리스를 중단한다.
+스캐너가 실행되지 못하면 작업이 실패한다(code scanning으로의 SARIF 업로드 실패만 허용). mobsfscan의 발견은 작업을 실패시키지 않고 경고로 표시한다.
+
+## 릴리스 공급망
+- 모든 GitHub Actions는 커밋 SHA로 고정하고 Dependabot이 올린다. Gradle 배포본은 SHA-256으로 고정한다.
+- 릴리스는 검사(비밀 없음) → 서명(읽기 권한, Environment `release`) → 게시(쓰기 권한, 서명 비밀 없음)의 세 잡으로 나뉜다.
+- 서명된 APK의 인증서가 키스토어의 인증서와 같은지 확인한 뒤에만 게시한다. 정식 `vX.Y.Z` 태그만 릴리스된다.
+- 승인자 지정, 비밀 이동, 태그 ruleset, 불변 릴리스는 저장소 설정이라 소유자가 직접 켜야 한다(`docs/TROUBLESHOOTING.md` §L-5).
 
 ## 수용한 위험 (의도된 설계, 스캐너가 경고함)
 | 항목 | 이유 | 완화책 |
