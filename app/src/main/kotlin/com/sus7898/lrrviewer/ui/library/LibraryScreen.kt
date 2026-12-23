@@ -249,7 +249,7 @@ fun LibraryScreen(
                                     thumbnailUrl = graph.api::thumbnailUrl,
                                     onOpen = { e ->
                                         graph.readerQueue.value = continueReading.map { it.arcid }
-                                        onOpenReader(e.arcid, e.page)
+                                        onOpenReader(e.arcid, -1) // the later of local and server progress: another device may have read on
                                     },
                                     onLongPress = { e -> onOpenArchive(e.arcid) },
                                     onMenu = { e -> vm.openQuick(e.arcid, row = e) },

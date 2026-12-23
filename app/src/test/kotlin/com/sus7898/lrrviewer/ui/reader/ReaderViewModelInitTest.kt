@@ -1,9 +1,11 @@
 package com.sus7898.lrrviewer.ui.reader
 
 import android.content.ContextWrapper
+import androidx.lifecycle.SavedStateHandle
 import coil3.ImageLoader
 import com.sus7898.lrrviewer.MainDispatcherRule
 import com.sus7898.lrrviewer.data.AppSettings
+import com.sus7898.lrrviewer.data.FakeReadingProgressDao
 import com.sus7898.lrrviewer.data.PageImageStore
 import com.sus7898.lrrviewer.data.PageInfoRepository
 import com.sus7898.lrrviewer.data.ReadingMode
@@ -15,6 +17,7 @@ import com.sus7898.lrrviewer.data.db.ReadingProgressDao
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
@@ -47,6 +50,11 @@ class ReaderViewModelInitTest {
     private lateinit var server: MockWebServer
     private lateinit var settings: MutableStateFlow<AppSettings>
     private lateinit var deps: ReaderViewModel.Deps
+
+    /** Server side of the progress tests: `progress` of the archive (1-based, 0 = unread) and the pages PUT back. */
+    @Volatile private var serverProgress = 0
+    @Volatile private var tracksProgress = false
+    private val progressPuts = java.util.concurrent.CopyOnWriteArrayList<Int>()
     private val uncaught get() = main.uncaught
 
     /** DAOs and ImageLoader are interfaces; anything the reader does not need here answers "nothing". */
@@ -55,7 +63,7 @@ class ReaderViewModelInitTest {
             when {
                 method.returnType == Flow::class.java -> emptyFlow<Any>()
                 method.name == "forArchive" || method.name == "all" || method.name == "tombstones" -> emptyList<Any>()
-                method.returnType == Void.TYPE || method.name.startsWith("get") -> null
+                method.returnType == Void.TYPE || method.name.startsWith("get") || method.name == "enqueue" -> null
                 else -> Unit
             }
         } as T
@@ -65,13 +73,21 @@ class ReaderViewModelInitTest {
         server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl!!.encodedPath) {
-                "/api/archives/$ID/metadata" -> MockResponse().setBody("""{"arcid":"$ID","title":"t","pagecount":3}""")
+                "/api/archives/$ID/metadata" -> MockResponse().setBody("""{"arcid":"$ID","title":"t","pagecount":3,"progress":"$serverProgress"}""")
                 "/api/archives/$ID/files" ->
                     MockResponse().setBody("""{"pages":["./api/archives/$ID/page?path=0","./api/archives/$ID/page?path=1","./api/archives/$ID/page?path=2"]}""")
                 "/api/archives/$ID/files/thumbnails" ->
                     MockResponse().setBody("""{"operation":"generate_page_thumbnails","success":1,"message":"No job queued, all thumbnails already exist."}""")
-                "/api/info" -> MockResponse().setBody("""{"name":"t","version":"0.9","server_tracks_progress":"0"}""")
-                else -> MockResponse().setResponseCode(404)
+                "/api/info" -> MockResponse().setBody("""{"name":"t","version":"0.9","server_tracks_progress":"${if (tracksProgress) 1 else 0}"}""")
+                else -> {
+                    val path = request.requestUrl!!.encodedPath
+                    if (request.method == "PUT" && path.startsWith("/api/archives/$ID/progress/")) {
+                        progressPuts += path.substringAfterLast('/').toInt()
+                        MockResponse().setBody("""{"success":1}""")
+                    } else {
+                        MockResponse().setResponseCode(404)
+                    }
+                }
             }
         }
         server.start()
@@ -144,6 +160,48 @@ class ReaderViewModelInitTest {
         assertEquals(ReadingMode.LTR, vm.state.value.readingModeOverride)
         assertTrue(vm.state.value.message != null)
         assertTrue("uncaught: $uncaught", uncaught.isEmpty())
+    }
+
+    // ------------------------------------------------------------------ start page (docs/design/2026-12-bundle-a.md A3)
+
+    private suspend fun loaded(vm: ReaderViewModel) = withTimeout(10_000) { vm.state.first { !it.loading } }
+
+    @Test
+    fun `refreshing stays on the current page and never sends the old one to the server`() = main.runTest {
+        tracksProgress = true
+        val vm = main.track(ReaderViewModel(deps, ID, requestedPage = 0))
+        assertEquals(0, loaded(vm).currentPage)
+        vm.onPageChanged(2)
+        vm.load()
+        assertTrue(vm.state.value.loading)
+        assertEquals(2, loaded(vm).currentPage)
+        vm.onPageChanged(vm.state.value.currentPage) // what the pager reports once it is shown again
+        // Each call saves the current page at once; repeated because the server's "tracks progress" flag loads after the pages.
+        withTimeout(10_000) { while (progressPuts.isEmpty()) { vm.setReadingModeOverride(null); delay(50) } }
+        delay(1_000) // longer than the 0.7 s write delay: a late write of the old page would be here
+        assertEquals(setOf(3), progressPuts.toSet())
+    }
+
+    @Test
+    fun `a reader recreated after process death continues on the saved page`() = main.runTest {
+        val saved = SavedStateHandle()
+        val vm = main.track(ReaderViewModel(deps, ID, requestedPage = 0, saved = saved))
+        loaded(vm)
+        vm.onPageChanged(1)
+        val restored = main.track(ReaderViewModel(deps, ID, requestedPage = 0, saved = SavedStateHandle(mapOf("page" to saved.get<Int>("page")))))
+        assertEquals(1, loaded(restored).currentPage)
+    }
+
+    @Test
+    fun `opening with -1 starts at the server page when another device has read further`() = main.runTest {
+        serverProgress = 2 // 1-based: the second page
+        val dao = FakeReadingProgressDao()
+        val progress = ReadingProgressRepository(dao)
+        progress.record(ID, "t", page = 0, pageCount = 3)
+        val vm = main.track(
+            ReaderViewModel(ReaderViewModel.Deps(deps.api, progress, deps.pageInfo, deps.store, settings, deps.appScope), ID, requestedPage = -1),
+        )
+        assertEquals(1, loaded(vm).currentPage)
     }
 
     private companion object {

@@ -1,5 +1,6 @@
 package com.sus7898.lrrviewer.ui.reader
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.sus7898.lrrviewer.data.AppSettings
@@ -34,9 +35,12 @@ import kotlinx.coroutines.launch
 class ReaderViewModel(
     private val deps: Deps,
     val arcId: String,
+    /** Start page (0-based) for the first load, or -1 = where reading stopped (the later of local and server). */
     private val requestedPage: Int,
     /** Ids of the list this archive was opened from; the entry after [arcId] becomes the "next archive". */
     private val queue: List<String> = emptyList(),
+    /** Holds the current page, so a reader recreated after process death does not go back to [requestedPage]. */
+    private val saved: SavedStateHandle = SavedStateHandle(),
 ) : ViewModel() {
 
     /** Everything the reader needs from the app graph; keeps the ViewModel testable without the whole graph. */
@@ -89,6 +93,9 @@ class ReaderViewModel(
     private val sizeRequests = HashSet<Int>()
     private var nextLoaded = false
     private var localWriteFailed = false
+
+    /** The page list has been shown once: later loads (refresh, retry) stay on the current page. */
+    private var loadedOnce = false
     private val thumbnails = PageThumbnailSource(deps.api, deps.store, arcId)
 
     /** Override in use before switching to a continuous mode, so the toggle can go back to it. */
@@ -104,11 +111,11 @@ class ReaderViewModel(
             _state.update { it.copy(loading = true, extracting = false, error = null) }
             try {
                 val metaDeferred = async { runCatching { deps.api.metadata(arcId) }.getOrNull() }
-                val savedDeferred = async { runCatching { deps.progress.get(arcId) }.getOrNull() }
+                val localDeferred = async { runCatching { deps.progress.get(arcId) }.getOrNull() }
                 val sizesDeferred = async { runCatching { deps.pageInfo.cached(arcId) }.getOrDefault(emptyMap()) }
                 var files = deps.api.files(arcId, force)
                 archive = metaDeferred.await()
-                val saved = savedDeferred.await()
+                val local = localDeferred.await()
                 if (files.pages.isEmpty() && files.job >= 0) {
                     _state.update { it.copy(extracting = true) }
                     files = waitForExtraction(files.job)
@@ -117,7 +124,7 @@ class ReaderViewModel(
                 if (pages.isEmpty()) {
                     throw LrrException.HttpError(200, "이 아카이브에서 이미지를 찾지 못했습니다. 서버에서 파일을 확인하거나 '서버 재추출'을 시도하세요.")
                 }
-                val start = resolveStartPage(pages.size, saved?.page ?: -1)
+                val start = resolveStartPage(pages.size, local?.page ?: -1)
                 prefetched.clear()
                 sizeRequests.clear()
                 _state.update {
@@ -128,18 +135,22 @@ class ReaderViewModel(
                         pages = pages,
                         currentPage = start,
                         toc = archive?.tocEntries.orEmpty(),
-                        readingModeOverride = saved?.readingModeOverride,
+                        readingModeOverride = local?.readingModeOverride,
                         rating = archive?.rating,
                         pageSizes = sizesDeferred.await().filterKeys { k -> k in pages.indices },
                         sizeFailures = emptySet(),
                     )
                 }
+                loadedOnce = true
+                saved[KEY_PAGE] = start
                 if (serverTracksProgress == null) {
                     serverTracksProgress = runCatching { deps.api.info().server_tracks_progress }.getOrDefault(false)
                 }
                 prefetchAround(start)
                 ensureSize(start)
                 maybeLoadNext(start)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _state.update { it.copy(loading = false, extracting = false, error = e.userMessage()) }
             }
@@ -162,6 +173,10 @@ class ReaderViewModel(
 
     private fun resolveStartPage(count: Int, localPage: Int): Int {
         if (count <= 0) return 0
+        // The requested page is where this reader was opened, not where it is now: using it again would show an old page
+        // and save it over the newer progress 0.7 s later.
+        val current = if (loadedOnce) _state.value.currentPage else saved.get<Int>(KEY_PAGE)
+        if (current != null) return current.coerceIn(0, count - 1)
         if (requestedPage >= 0) return requestedPage.coerceIn(0, count - 1)
         val server = (archive?.progress ?: 0) - 1
         val page = maxOf(localPage, server, 0)
@@ -183,6 +198,7 @@ class ReaderViewModel(
         if (index !in _state.value.pages.indices) return
         if (index == _state.value.currentPage && progressJob != null) return
         _state.update { it.copy(currentPage = index) }
+        saved[KEY_PAGE] = index
         prefetchAround(index)
         maybeLoadNext(index)
         progressJob?.cancel()
@@ -324,6 +340,8 @@ class ReaderViewModel(
     }
 
     companion object {
+        private const val KEY_PAGE = "page"
+
         /** The entry after [current] in [queue], skipping tankoubons; null when absent or [current] is not queued. */
         fun nextArchiveIn(queue: List<String>, current: String): String? {
             val i = queue.indexOf(current)

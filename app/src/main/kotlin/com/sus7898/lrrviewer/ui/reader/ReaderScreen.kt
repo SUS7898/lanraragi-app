@@ -52,6 +52,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import com.sus7898.lrrviewer.AppGraph
@@ -82,7 +83,7 @@ private const val WEBTOON_SUGGEST_RATIO = 2.5f
 @Composable
 fun ReaderScreen(graph: AppGraph, arcId: String, startPage: Int, onBack: () -> Unit, onOpenNext: (String) -> Unit) {
     val vm: ReaderViewModel = viewModel(key = "reader_$arcId") {
-        ReaderViewModel(graph.readerDeps, arcId, startPage, graph.readerQueue.value)
+        ReaderViewModel(graph.readerDeps, arcId, startPage, graph.readerQueue.value, createSavedStateHandle())
     }
     val state by vm.state.collectAsStateWithLifecycle()
     val settings by graph.settingsState.collectAsStateWithLifecycle()

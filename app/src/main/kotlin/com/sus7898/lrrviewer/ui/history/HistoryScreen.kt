@@ -91,7 +91,8 @@ fun HistoryScreen(
                                 modifier = Modifier.weight(1f).combinedClickable(
                                     onClick = {
                                         graph.readerQueue.value = entries.map { it.arcid }
-                                        onOpenReader(e.arcid, if (e.isCompleted) 0 else e.page)
+                                        // -1 = the later of local and server progress: another device may have read on.
+                                        onOpenReader(e.arcid, if (e.isCompleted) 0 else -1)
                                     },
                                     onLongClick = { onOpenArchive(e.arcid) },
                                     onLongClickLabel = "상세 보기",
