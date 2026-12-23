@@ -1,5 +1,6 @@
 package com.sus7898.lrrviewer.ui.library
 
+import com.sus7898.lrrviewer.MainDispatcherRule
 import com.sus7898.lrrviewer.data.AppSettings
 import com.sus7898.lrrviewer.data.FakeReadingProgressDao
 import com.sus7898.lrrviewer.data.FavoritesRepository
@@ -7,14 +8,8 @@ import com.sus7898.lrrviewer.data.ReadingProgressRepository
 import com.sus7898.lrrviewer.data.api.LrrApi
 import com.sus7898.lrrviewer.data.api.LrrAuthInterceptor
 import com.sus7898.lrrviewer.data.api.SearchQuery
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
@@ -25,10 +20,13 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 
-@OptIn(ExperimentalCoroutinesApi::class)
 class LibraryViewModelTest {
+
+    @get:Rule
+    val main = MainDispatcherRule()
 
     private lateinit var server: MockWebServer
     private lateinit var api: LrrApi
@@ -38,7 +36,6 @@ class LibraryViewModelTest {
 
     @Before
     fun setUp() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
         server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -80,16 +77,15 @@ class LibraryViewModelTest {
     }
 
     private fun newVm() =
-        LibraryViewModel(api, settings, FavoritesRepository(api, settings), ReadingProgressRepository(FakeReadingProgressDao()))
+        main.track(LibraryViewModel(api, settings, FavoritesRepository(api, settings), ReadingProgressRepository(FakeReadingProgressDao())))
 
     @After
     fun tearDown() {
         server.shutdown()
-        Dispatchers.resetMain()
     }
 
     @Test
-    fun `loadMore advances the server offset by raw rows, not by decoded items`() = runBlocking {
+    fun `loadMore advances the server offset by raw rows, not by decoded items`() = main.runTest {
         val vm = newVm()
         withTimeout(10_000) { vm.state.first { !it.loading && it.items.size == 2 } }
         assertEquals(1, vm.state.value.skipped)
@@ -103,7 +99,7 @@ class LibraryViewModelTest {
     }
 
     @Test
-    fun `clearAll resets search text and every filter`() = runBlocking {
+    fun `clearAll resets search text and every filter`() = main.runTest {
         val vm = newVm()
         withTimeout(10_000) { vm.state.first { !it.loading } }
         vm.onSearchTextChange("artist:foo")
@@ -120,7 +116,7 @@ class LibraryViewModelTest {
         withTimeout(10_000) { vm.state.first { !it.loading && !it.refreshing && it.items.firstOrNull()?.arcid == first } }
 
     @Test
-    fun `search then Back restores query, items, counts and scroll without a request`() = runBlocking {
+    fun `search then Back restores query, items, counts and scroll without a request`() = main.runTest {
         val vm = newVm()
         loaded(vm, "a")
         vm.loadMore()
@@ -149,7 +145,7 @@ class LibraryViewModelTest {
     }
 
     @Test
-    fun `submitting the same search again does not push`() = runBlocking {
+    fun `submitting the same search again does not push`() = main.runTest {
         val vm = newVm()
         loaded(vm, "a")
         vm.onSearchTextChange("x")
@@ -161,7 +157,7 @@ class LibraryViewModelTest {
     }
 
     @Test
-    fun `changing the sort order does not push`() = runBlocking {
+    fun `changing the sort order does not push`() = main.runTest {
         val vm = newVm()
         loaded(vm, "a")
         vm.setQuery(vm.state.value.query.copy(sortBy = "title"))
@@ -172,7 +168,7 @@ class LibraryViewModelTest {
     }
 
     @Test
-    fun `stack keeps at most ten views, dropping the oldest`() = runBlocking {
+    fun `stack keeps at most ten views, dropping the oldest`() = main.runTest {
         val vm = newVm()
         loaded(vm, "a")
         for (i in 1..12) {
@@ -190,7 +186,7 @@ class LibraryViewModelTest {
     }
 
     @Test
-    fun `goBack with an empty stack returns false`() = runBlocking {
+    fun `goBack with an empty stack returns false`() = main.runTest {
         val vm = newVm()
         loaded(vm, "a")
         assertTrue(!vm.goBack())
@@ -198,7 +194,7 @@ class LibraryViewModelTest {
     }
 
     @Test
-    fun `tag search request pushes and Back returns to the library`() = runBlocking {
+    fun `tag search request pushes and Back returns to the library`() = main.runTest {
         val vm = newVm()
         loaded(vm, "a")
         vm.applyRequest(LibraryRequest.Search("artist:bar"))
@@ -210,7 +206,7 @@ class LibraryViewModelTest {
     }
 
     @Test
-    fun `category change pushes, clearing the search box does not`() = runBlocking {
+    fun `category change pushes, clearing the search box does not`() = main.runTest {
         val vm = newVm()
         loaded(vm, "a")
         vm.setQuery(vm.state.value.query.copy(category = "SET_1"))
@@ -243,7 +239,7 @@ class LibraryViewModelTest {
     }
 
     @Test
-    fun `new-only request resets the search, keeps the sort, and Back returns to the search`() = runBlocking {
+    fun `new-only request resets the search, keeps the sort, and Back returns to the search`() = main.runTest {
         val vm = newVm()
         loaded(vm, "a")
         vm.setQuery(vm.state.value.query.copy(sortBy = "title"))
@@ -266,7 +262,7 @@ class LibraryViewModelTest {
     // ------------------------------------------------------------------ review fixes
 
     @Test
-    fun `a late page of the left view does not overwrite the restored one`() = runBlocking<Unit> {
+    fun `a late page of the left view does not overwrite the restored one`() = main.runTest {
         val vm = newVm()
         loaded(vm, "a")
         vm.onSearchTextChange("slow")
@@ -280,7 +276,7 @@ class LibraryViewModelTest {
     }
 
     @Test
-    fun `restoring a view left while loading refreshes it`() = runBlocking<Unit> {
+    fun `restoring a view left while loading refreshes it`() = main.runTest {
         val vm = newVm()
         loaded(vm, "a")
         vm.onSearchTextChange("slow")
@@ -294,7 +290,7 @@ class LibraryViewModelTest {
     }
 
     @Test
-    fun `changing server or key clears the view stack`() = runBlocking<Unit> {
+    fun `changing server or key clears the view stack`() = main.runTest {
         val vm = newVm()
         loaded(vm, "a")
         vm.onSearchTextChange("x")
@@ -308,7 +304,7 @@ class LibraryViewModelTest {
     }
 
     @Test
-    fun `a saved view keeps items up to scroll + 200 and pages the rest in again`() = runBlocking<Unit> {
+    fun `a saved view keeps items up to scroll + 200 and pages the rest in again`() = main.runTest {
         val vm = newVm()
         vm.onSearchTextChange("big")
         vm.submitSearch()

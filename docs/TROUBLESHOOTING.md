@@ -403,6 +403,17 @@
 - 컴파일 오류 `Name contains illegal characters: :` (커밋 514d8e9): 백틱 테스트 이름에 `:`를 넣음. JVM/DEX 이름 규칙상 백틱 이름에 `: . ; / [ ] < >`는 못 쓴다.
 - `smoke_scan.py`의 `scroll_to("실행")`이 "실행 중 (PID …)"에 먼저 걸려 태깅이 시작되지 않음 → `exact` 인자.
 
+### K-7. `LibraryViewModelTest`가 가끔 `IllegalStateException at TestMainDispatcher.kt:72`로 실패 (릴리스 모의 실행 51456611380, 1차)
+- 증상: 서로 이웃한 테스트 2개가 함께 실패. 앞의 것은 `@After`의 `resetMain()`에서 `IllegalStateException`(원인: `TestMainDispatcher.kt:76`),
+  뒤의 것은 `setMain()`에서 `IllegalStateException`(원인: 앞 테스트의 `resetMain()` 줄)과 `UninitializedPropertyAccessException`(`server`). 재실행하면 통과.
+- 원인: 테스트가 끝나도 ViewModel의 `init` 요청(카테고리·북마크·info)이 아직 돌고 있었다. OkHttp 응답이 IO 스레드에서 `Main`으로 돌아오며 `Dispatchers.Main`을 읽는 순간
+  `resetMain()`이 바꾸면 coroutines-test가 "used concurrently with setting it"을 던진다. 읽는 쪽에서 감지한 오류는 **기억했다가 다음 `setMain()`에서** 던지므로 죄 없는
+  다음 테스트까지 실패한다(그 테스트는 `setUp` 첫 줄에서 죽어 `server`가 초기화되지 않음). `server.shutdown()`은 진행 중인 코루틴을 기다리지 않는다.
+- 같이 있던 문제: `UnconfinedTestDispatcher`는 응답을 받은 IO 스레드에서 ViewModel 코드를 그대로 이어 실행해, 앱과 달리 여러 스레드가 ViewModel 상태를 동시에 만졌다.
+- 해결: 공용 규칙 `MainDispatcherRule`. ① ViewModel은 `main.track(...)`으로 만들고, 끝나면 스코프를 취소하고 **join한 뒤** `resetMain()`. ② 실제 스레드 하나가 메인 스레드 역할을 하고
+  (`Main.immediate`도 앱과 같게) 테스트 본문도 `main.runTest { }`로 거기서 돈다. ③ 메인 스레드의 미처리 예외가 있으면 테스트 실패(§I-1 같은 결함).
+- 재발 방지: 새 ViewModel 테스트는 `setMain`/`resetMain`을 직접 부르지 말고 이 규칙을 쓴다. 가상 시간이 아니므로 ViewModel의 `delay`는 실제로 흐른다.
+
 ## L. 릴리스 CI 강화 (묶음 R, 2026-12-23)
 
 ### L-1. 무엇이 문제였고 어떻게 바꿨나

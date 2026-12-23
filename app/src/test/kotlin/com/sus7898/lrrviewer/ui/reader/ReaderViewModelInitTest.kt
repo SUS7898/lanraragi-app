@@ -2,6 +2,7 @@ package com.sus7898.lrrviewer.ui.reader
 
 import android.content.ContextWrapper
 import coil3.ImageLoader
+import com.sus7898.lrrviewer.MainDispatcherRule
 import com.sus7898.lrrviewer.data.AppSettings
 import com.sus7898.lrrviewer.data.PageImageStore
 import com.sus7898.lrrviewer.data.PageInfoRepository
@@ -13,16 +14,11 @@ import com.sus7898.lrrviewer.data.db.PageInfoDao
 import com.sus7898.lrrviewer.data.db.ReadingProgressDao
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
@@ -34,23 +30,24 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import java.lang.reflect.Proxy
-import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Regression test for the v0.1.7 crash on every reader open (docs/TROUBLESHOOTING.md I-1): viewModelScope runs on
  * Dispatchers.Main.immediate, so a launch in `init` executes on the spot. It read a property declared further down
  * the class, which Kotlin had not initialized yet. This test really constructs the ViewModel the way production does.
  */
-@OptIn(ExperimentalCoroutinesApi::class)
 class ReaderViewModelInitTest {
+
+    @get:Rule
+    val main = MainDispatcherRule()
 
     private lateinit var server: MockWebServer
     private lateinit var settings: MutableStateFlow<AppSettings>
     private lateinit var deps: ReaderViewModel.Deps
-    private val uncaught = CopyOnWriteArrayList<Throwable>()
-    private var previousHandler: Thread.UncaughtExceptionHandler? = null
+    private val uncaught get() = main.uncaught
 
     /** DAOs and ImageLoader are interfaces; anything the reader does not need here answers "nothing". */
     private inline fun <reified T : Any> fake(): T =
@@ -65,9 +62,6 @@ class ReaderViewModelInitTest {
 
     @Before
     fun setUp() {
-        previousHandler = Thread.currentThread().uncaughtExceptionHandler
-        Thread.currentThread().uncaughtExceptionHandler = Thread.UncaughtExceptionHandler { _, e -> uncaught += e }
-        Dispatchers.setMain(UnconfinedTestDispatcher())
         server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl!!.encodedPath) {
@@ -98,13 +92,11 @@ class ReaderViewModelInitTest {
     @After
     fun tearDown() {
         server.shutdown()
-        Dispatchers.resetMain()
-        Thread.currentThread().uncaughtExceptionHandler = previousHandler
     }
 
     @Test
-    fun `constructing the reader view model does not crash and it follows the thumbnail state`() = runBlocking {
-        val vm = ReaderViewModel(deps, ID, requestedPage = -1)
+    fun `constructing the reader view model does not crash and it follows the thumbnail state`() = main.runTest {
+        val vm = main.track(ReaderViewModel(deps, ID, requestedPage = -1))
         assertTrue("uncaught during construction: $uncaught", uncaught.isEmpty())
 
         val loaded = withTimeout(10_000) { vm.state.first { !it.loading } }
@@ -120,8 +112,8 @@ class ReaderViewModelInitTest {
     }
 
     @Test
-    fun `the continuous toggle goes to webtoon and back to the previous choice`() = runBlocking {
-        val vm = ReaderViewModel(deps, ID, requestedPage = -1)
+    fun `the continuous toggle goes to webtoon and back to the previous choice`() = main.runTest {
+        val vm = main.track(ReaderViewModel(deps, ID, requestedPage = -1))
         withTimeout(10_000) { vm.state.first { !it.loading } }
 
         vm.toggleContinuous()
@@ -138,15 +130,12 @@ class ReaderViewModelInitTest {
     }
 
     @Test
-    fun `a failing local database does not take the reader down`() = runBlocking {
+    fun `a failing local database does not take the reader down`() = main.runTest {
         val broken = Proxy.newProxyInstance(ReadingProgressDao::class.java.classLoader, arrayOf(ReadingProgressDao::class.java)) { _, method, _ ->
             if (method.returnType == Flow::class.java) emptyFlow<Any>() else throw IllegalStateException("database or disk is full")
         } as ReadingProgressDao
-        val vm = ReaderViewModel(
-            ReaderViewModel.Deps(deps.api, ReadingProgressRepository(broken), deps.pageInfo, deps.store, settings, deps.appScope),
-            ID,
-            requestedPage = -1,
-        )
+        val brokenDeps = ReaderViewModel.Deps(deps.api, ReadingProgressRepository(broken), deps.pageInfo, deps.store, settings, deps.appScope)
+        val vm = main.track(ReaderViewModel(brokenDeps, ID, requestedPage = -1))
         val loaded = withTimeout(10_000) { vm.state.first { !it.loading } }
         assertNull(loaded.error)
         assertEquals(3, loaded.pageCount)
