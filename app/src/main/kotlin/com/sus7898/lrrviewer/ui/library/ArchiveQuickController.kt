@@ -20,8 +20,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * State and actions of the long-press quick sheet ([ArchiveQuickSheet]), shared by the library cards, the
- * continue-reading row and the history tab (docs/design/2026-12-continue-reading-long-press.md).
+ * State and actions of the quick sheet ([ArchiveQuickSheet]), shared by the library cards (long press), the
+ * continue-reading row and the history tab (⋮) (docs/design/2026-12-continue-reading-long-press.md, 2026-12-bundle-a.md A1).
  * Plain class on the owner's scope (a ViewModel's `viewModelScope`) so it is testable without Android.
  */
 class ArchiveQuickController(
@@ -235,7 +235,7 @@ class ArchiveQuickController(
         }
     }
 
-    /** Same path as the ✕ of the history tab (with a sync tombstone); closes the sheet. */
+    /** Removes the history row (with a sync tombstone) and closes the sheet; the snackbar confirms it. */
     fun removeProgress() {
         val s = _state.value ?: return
         close()

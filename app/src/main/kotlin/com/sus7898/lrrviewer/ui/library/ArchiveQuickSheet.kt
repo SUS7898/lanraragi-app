@@ -29,9 +29,12 @@ import com.sus7898.lrrviewer.ui.common.RatingStars
 import com.sus7898.lrrviewer.ui.common.formatDateTime
 
 /**
- * Long-press menu of an archive, the same everywhere (library card, continue-reading row, history): rate, favourite,
- * NEW flag, mark as read, read from the start, remove from history, details — without going through the detail screen.
+ * Quick menu of an archive: long press on a library card, ⋮ on a continue-reading or history entry (where a long press
+ * goes straight to the details). Details, rate, favourite, NEW flag, mark as read, read from the start, remove from history.
  * [archive] is null while the metadata loads, or when it failed ([error], the reduced sheet).
+ *
+ * The sheet opens at its full height, and "상세 보기" sits right below a fixed-height header: rows that appear once the
+ * metadata arrives push nothing above them, so a tap never lands on a row that moved under the finger.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -55,7 +58,7 @@ fun ArchiveQuickSheet(
     onRemoveProgress: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(
             Modifier
                 .verticalScroll(rememberScrollState())
@@ -63,7 +66,7 @@ fun ArchiveQuickSheet(
                 .padding(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(title, style = MaterialTheme.typography.titleMedium, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (progress != null) {
                 val pages = if (progress.pageCount > 0) "${progress.page + 1} / ${progress.pageCount} 페이지" else "${progress.page + 1} 페이지"
                 Text(
@@ -72,6 +75,11 @@ fun ArchiveQuickSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            ListItem(
+                headlineContent = { Text("상세 보기") },
+                leadingContent = { Icon(Icons.Filled.Info, contentDescription = null) },
+                modifier = Modifier.clickableIf(true, onOpenDetail),
+            )
             when {
                 loading -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
                 error != null -> Text(error, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
@@ -138,11 +146,6 @@ fun ArchiveQuickSheet(
                     modifier = Modifier.clickableIf(true, onRetry),
                 )
             }
-            ListItem(
-                headlineContent = { Text("상세 보기") },
-                leadingContent = { Icon(Icons.Filled.Info, contentDescription = null) },
-                modifier = Modifier.clickableIf(true, onOpenDetail),
-            )
         }
     }
 }

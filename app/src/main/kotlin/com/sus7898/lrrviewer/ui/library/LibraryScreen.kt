@@ -2,6 +2,7 @@ package com.sus7898.lrrviewer.ui.library
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyRow
@@ -13,6 +14,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -20,6 +22,7 @@ import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Favorite
@@ -34,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
@@ -234,7 +238,8 @@ fun LibraryScreen(
                                         graph.readerQueue.value = continueReading.map { it.arcid }
                                         onOpenReader(e.arcid, e.page)
                                     },
-                                    onLongPress = { e -> vm.openQuick(e.arcid, row = e) },
+                                    onLongPress = { e -> onOpenArchive(e.arcid) },
+                                    onMenu = { e -> vm.openQuick(e.arcid, row = e) },
                                 )
                             }
                         }
@@ -458,8 +463,8 @@ private fun ChipRow(content: @Composable RowScope.() -> Unit) {
 }
 
 /**
- * "이어 읽기": unfinished archives from the local history, newest first; tap resumes at the saved page, long press opens
- * the quick sheet (the same menu as a library card).
+ * "이어 읽기": unfinished archives from the local history, newest first. Tap resumes reading, long press opens the details
+ * (the opposite of a tap, as on a library card), ⋮ opens the quick sheet.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -468,38 +473,50 @@ private fun ContinueReadingRow(
     thumbnailUrl: (String) -> String,
     onOpen: (ReadingProgress) -> Unit,
     onLongPress: (ReadingProgress) -> Unit,
+    onMenu: (ReadingProgress) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("이어 읽기", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-            Text("탭: 이어 읽기 · 길게: 메뉴", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("탭: 이어 읽기 · 길게: 상세", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             rowItems(entries, key = { it.arcid }) { e ->
-                Column(
-                    Modifier
-                        .width(96.dp)
-                        .clip(MaterialTheme.shapes.small)
-                        // combinedClickable gives the long-press haptic itself (Compose Foundation 1.8+).
-                        .combinedClickable(onClick = { onOpen(e) }, onLongClick = { onLongPress(e) }, onLongClickLabel = "메뉴"),
-                ) {
-                    Box {
-                        AsyncImage(
-                            model = thumbnailUrl(e.arcid),
-                            contentDescription = e.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.width(96.dp).aspectRatio(0.7f).clip(MaterialTheme.shapes.small),
-                        )
-                        if (e.pageCount > 0) {
-                            LinearProgressIndicator(
-                                progress = { ((e.page + 1).toFloat() / e.pageCount).coerceIn(0f, 1f) },
-                                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp),
+                Box {
+                    Column(
+                        Modifier
+                            .width(96.dp)
+                            .clip(MaterialTheme.shapes.small)
+                            // combinedClickable gives the long-press haptic itself (Compose Foundation 1.8+).
+                            .combinedClickable(onClick = { onOpen(e) }, onLongClick = { onLongPress(e) }, onLongClickLabel = "상세 보기"),
+                    ) {
+                        Box {
+                            AsyncImage(
+                                model = thumbnailUrl(e.arcid),
+                                contentDescription = e.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.width(96.dp).aspectRatio(0.7f).clip(MaterialTheme.shapes.small),
                             )
+                            if (e.pageCount > 0) {
+                                LinearProgressIndicator(
+                                    progress = { ((e.page + 1).toFloat() / e.pageCount).coerceIn(0f, 1f) },
+                                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp),
+                                )
+                            }
+                        }
+                        Text(e.title.ifBlank { e.arcid }, style = MaterialTheme.typography.labelSmall, maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (e.pageCount > 0) {
+                            Text("${e.page + 1} / ${e.pageCount}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    Text(e.title.ifBlank { e.arcid }, style = MaterialTheme.typography.labelSmall, maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis)
-                    if (e.pageCount > 0) {
-                        Text("${e.page + 1} / ${e.pageCount}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    // Outside the clickable column, so ⋮ and the entry's tap / long press never share a gesture.
+                    IconButton(onClick = { onMenu(e) }, modifier = Modifier.align(Alignment.TopEnd).size(48.dp)) {
+                        Icon(
+                            Icons.Filled.MoreVert,
+                            contentDescription = "메뉴",
+                            tint = Color.White,
+                            modifier = Modifier.background(Color.Black.copy(alpha = 0.55f), CircleShape).padding(3.dp).size(18.dp),
+                        )
                     }
                 }
             }

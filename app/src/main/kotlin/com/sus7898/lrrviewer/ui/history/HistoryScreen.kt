@@ -6,8 +6,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -52,7 +52,7 @@ fun HistoryScreen(
                 }
             }
             Text(
-                "탭: 이어 읽기 · 길게 누르기: 메뉴",
+                "탭: 이어 읽기 · 길게: 상세 · ⋮: 메뉴",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp),
@@ -63,44 +63,45 @@ fun HistoryScreen(
             } else {
                 LazyColumn(Modifier.fillMaxSize()) {
                     items(entries, key = { it.arcid }) { e ->
-                        ListItem(
-                            headlineContent = { Text(e.title.ifBlank { e.arcid }, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                            supportingContent = {
-                                Column {
-                                    Text("${e.page + 1} / ${e.pageCount} 페이지 · ${formatDateTime(e.lastReadAt / 1000)}")
-                                    if (e.pageCount > 0) {
-                                        Spacer(Modifier.height(4.dp))
-                                        LinearProgressIndicator(
-                                            progress = { ((e.page + 1).toFloat() / e.pageCount).coerceIn(0f, 1f) },
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ListItem(
+                                headlineContent = { Text(e.title.ifBlank { e.arcid }, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                                supportingContent = {
+                                    Column {
+                                        Text("${e.page + 1} / ${e.pageCount} 페이지 · ${formatDateTime(e.lastReadAt / 1000)}")
+                                        if (e.pageCount > 0) {
+                                            Spacer(Modifier.height(4.dp))
+                                            LinearProgressIndicator(
+                                                progress = { ((e.page + 1).toFloat() / e.pageCount).coerceIn(0f, 1f) },
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
                                     }
-                                }
-                            },
-                            leadingContent = {
-                                AsyncImage(
-                                    model = graph.api.thumbnailUrl(e.arcid),
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(width = 48.dp, height = 68.dp)
-                                        .clip(MaterialTheme.shapes.small),
-                                )
-                            },
-                            trailingContent = {
-                                IconButton(onClick = { scope.launch { graph.progress.remove(e.arcid) } }) {
-                                    Icon(Icons.Filled.Close, contentDescription = "기록 삭제")
-                                }
-                            },
-                            modifier = Modifier.combinedClickable(
-                                onClick = {
-                                    graph.readerQueue.value = entries.map { it.arcid }
-                                    onOpenReader(e.arcid, if (e.isCompleted) 0 else e.page)
                                 },
-                                onLongClick = { vm.quick.open(e.arcid, row = e) },
-                                onLongClickLabel = "메뉴",
-                            ),
-                        )
+                                leadingContent = {
+                                    AsyncImage(
+                                        model = graph.api.thumbnailUrl(e.arcid),
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(width = 48.dp, height = 68.dp)
+                                            .clip(MaterialTheme.shapes.small),
+                                    )
+                                },
+                                modifier = Modifier.weight(1f).combinedClickable(
+                                    onClick = {
+                                        graph.readerQueue.value = entries.map { it.arcid }
+                                        onOpenReader(e.arcid, if (e.isCompleted) 0 else e.page)
+                                    },
+                                    onLongClick = { onOpenArchive(e.arcid) },
+                                    onLongClickLabel = "상세 보기",
+                                ),
+                            )
+                            // Next to the list item, not inside it: its long press and ⋮ never share a gesture.
+                            IconButton(onClick = { vm.quick.open(e.arcid, row = e) }, modifier = Modifier.size(48.dp)) {
+                                Icon(Icons.Filled.MoreVert, contentDescription = "메뉴")
+                            }
+                        }
                         HorizontalDivider()
                     }
                 }
