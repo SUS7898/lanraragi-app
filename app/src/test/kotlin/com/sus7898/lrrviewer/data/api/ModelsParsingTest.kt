@@ -54,6 +54,14 @@ class ModelsParsingTest {
     }
 
     @Test
+    fun `toc entries with objects or arrays instead of values are ignored`() {
+        val a = json.decodeFromString<Archive>(
+            """{"arcid":"a","toc":[{"name":{},"page":[]},{"name":"X","page":{"n":1}},{"name":["Y"],"page":2},{"name":null,"page":3},[1],{"name":"Ok","page":4}]}""",
+        )
+        assertEquals(listOf(TocEntry("Ok", 4)), a.tocEntries)
+    }
+
+    @Test
     fun `server info with legacy integer booleans`() {
         val info = json.decodeFromString<ServerInfo>("""{"name":"LRR","version":"0.8.9","has_password":1,"nofun_mode":0,"server_tracks_progress":"1","archives_per_page":"50"}""")
         assertTrue(info.has_password)

@@ -9,7 +9,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonPrimitive
 
 object LrrJson {
     val instance: Json = Json {
@@ -59,10 +58,10 @@ data class Archive(
     val tocEntries: List<TocEntry>
         get() = (toc as? JsonArray)?.mapNotNull { el ->
             val o = el as? JsonObject ?: return@mapNotNull null
-            val name = o["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-            val page = o["page"]?.jsonPrimitive?.intOrNull
-                ?: o["page"]?.jsonPrimitive?.contentOrNull?.trim()?.toIntOrNull()
-                ?: return@mapNotNull null
+            // `as?`, not `.jsonPrimitive`: that throws on an object or array, and one odd entry must not break the archive.
+            val name = (o["name"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+            val pageValue = o["page"] as? JsonPrimitive
+            val page = pageValue?.intOrNull ?: pageValue?.contentOrNull?.trim()?.toIntOrNull() ?: return@mapNotNull null
             TocEntry(name, page)
         }?.sortedBy { it.page } ?: emptyList()
 

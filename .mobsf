@@ -11,3 +11,8 @@ ignore-rules:
   # from build.gradle.kts where targetSdk = 35). The rule only applies to targetSdk < 29, and the
   # activity already sets taskAffinity="".
   - android_task_hijacking2
+  # False positive: InstallResultReceiver starts the confirmation intent that PackageInstaller sends back, the documented
+  # way to install through a session. The receiver is exported=false and the only thing that targets it is the explicit
+  # PendingIntent UpdateManager hands to the installer session, so no other app can supply the intent.
+  # The rule is ignored for the whole project: recheck when a component starts an intent it received.
+  - android_kotlin_intent_redirection

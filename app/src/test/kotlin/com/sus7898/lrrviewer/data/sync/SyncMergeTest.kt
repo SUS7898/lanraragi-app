@@ -87,6 +87,23 @@ class SyncMergeTest {
     }
 
     @Test
+    fun `server id never holds credentials and ids without them stay as they were`() {
+        assertEquals("nas.example.com/lrr", SyncMerge.serverId("https://user:p%40ss@NAS.example.com/lrr/"))
+        assertEquals("nas:3000", SyncMerge.serverId("http://user:p@ss@nas:3000"))
+        assertEquals("nas/a@b", SyncMerge.serverId("http://nas/a@b")) // an @ in the path is not userinfo
+        for (id in listOf("nas.example.com/lrr", "192.168.0.10:3000", "nas", "")) assertEquals(id, SyncMerge.serverId(id))
+    }
+
+    @Test
+    fun `a file written with credentials in the server id still merges and is cleaned`() {
+        val remote = SyncSnapshot(server = "user:pass@nas.example.com", progress = listOf(SyncedProgress("z", "Z", page = 1, lastReadAt = 9_000)))
+        val (result, merged) = SyncMerge.plan(local, remote)
+        assertFalse(result.skippedOtherServer)
+        assertEquals(1, result.progressUpdated)
+        assertEquals("nas.example.com", merged.server)
+    }
+
+    @Test
     fun `a deletion on the other device removes the row unless it was read again later`() {
         val remote = SyncSnapshot(
             server = "nas.example.com",

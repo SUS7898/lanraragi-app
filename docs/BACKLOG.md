@@ -170,7 +170,7 @@
 
 ### ◐ P2-6. CI 유지보수
 - ✅ (2026-12-23, 묶음 R) CodeQL v4, 모든 액션 최신 메이저 + SHA 고정, Gradle 배포본 체크섬 — TROUBLESHOOTING §L.
-- `.mobsf`에 `android_kotlin_intent_redirection`(오탐, §L-3) 무시를 근거와 함께 추가하고 SECURITY.md 표에 기록 → 그다음 `security.yml`에서 `--no-fail`을 빼 새 ERROR가 작업을 실패시키게 한다.
+- ~~`.mobsf`에 `android_kotlin_intent_redirection`(오탐, §L-3) 무시를 근거와 함께 추가하고 SECURITY.md 표에 기록~~(묶음 A에서 완료) → 남은 것: `security.yml`에서 `--no-fail`을 빼 새 ERROR가 작업을 실패시키게 한다.
 - Dependabot PR이 오면 CI 통과 확인 후 병합. 버전 핀(AGP 8.10.1/Gradle 8.14.3/Kotlin 2.1.21)은 **별도 브랜치**에서
   한 번에 올리고 CI로 검증(AGP 9.x는 Gradle 9 요구 → `TROUBLESHOOTING §D` 갱신).
 - `lint.xml` 베이스라인 도입으로 의도된 경고(GradleDependency 등) 소음 제거.

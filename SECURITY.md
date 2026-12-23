@@ -24,6 +24,7 @@ Dependency Review. `release.yml`은 Trivy에서 수정판이 있는 CRITICAL/HIG
 | 사용자 설치 CA 신뢰 (`<certificates src="user"/>`) | 자체 서명 HTTPS NAS 지원 | 사용자가 기기에 CA를 직접 설치해야만 적용됨 |
 | 루트 탐지·SSL 피닝·스크린샷 방지·SafetyNet 없음 (mobsfscan INFO) | 개인용 뷰어; 서버 주소는 사용자가 정하므로 피닝 불가 | 해당 없음 |
 | mobsfscan `android_task_hijacking2` | 오탐: 매니페스트에 `<uses-sdk>`가 없어 targetSdk 26으로 가정(실제 35, Gradle 설정). 규칙은 targetSdk<29 전용 | `taskAffinity=""` + 기본 launchMode 적용 완료 |
+| mobsfscan `android_kotlin_intent_redirection` (`update/InstallResultReceiver.kt`) | 오탐: 받은 `EXTRA_INTENT`를 여는 것은 `PackageInstaller`의 설치 확인 화면을 띄우는 표준 방식 | 수신기는 `exported="false"`라 다른 앱이 직접 보낼 수 없고, 이를 가리키는 것은 `UpdateManager`가 설치 세션(시스템)에만 건네는 명시적 `PendingIntent` 하나뿐 |
 
 `.mobsf` 파일에서 위 ERROR 규칙들을 무시 처리하고 그 근거를 적어 두었다(워크플로는 `mobsfscan -c .mobsf`로 실행).
 
@@ -48,7 +49,8 @@ Dependency Review. `release.yml`은 Trivy에서 수정판이 있는 CRITICAL/HIG
 - 리더에서 바텀시트/목차가 열린 동안 키보드 방향키는 여전히 페이지를 넘긴다(의도적 단순화).
 
 ## v0.1.5 변경의 보안 검토 (2026-10-18)
-- **동기화 파일**: 사용자가 고른 문서(SAF)에만 쓰며 앱이 임의 위치에 접근하지 않는다. 파일에는 서버 주소·API 키를 넣지 않는다
+- **동기화 파일**: 사용자가 고른 문서(SAF)에만 쓰며 앱이 임의 위치에 접근하지 않는다. API 키는 넣지 않는다. 서버를 구분하기 위한 주소(호스트·포트·경로)는
+  들어가며, 주소에 적은 `user:pass@`는 빼고 쓴다(v0.1.11부터; 이전 버전이 쓴 파일은 다음 동기화 때 정리된다)
   (읽기 기록의 작품 제목·arcid, 설정, 검색어는 들어간다 — 클라우드 폴더를 쓰면 그 제공자에 저장된다는 점을 UI에 명시).
   가져온 JSON은 알려진 필드만 역직렬화하고(`ignoreUnknownKeys`), 열거형은 모르는 값이면 기존 값을 유지한다.
 - **FileProvider 재도입**: 페이지 공유 전용, `cache/share/`만 노출, `exported=false` + 일회성 URI 권한. 공유 전마다 디렉터리를 비운다.

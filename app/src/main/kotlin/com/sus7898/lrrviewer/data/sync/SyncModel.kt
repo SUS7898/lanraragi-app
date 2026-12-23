@@ -11,7 +11,7 @@ import com.sus7898.lrrviewer.data.ThemeMode
 import kotlinx.serialization.Serializable
 
 /**
- * The settings that travel between devices. Deliberately excluded: server URL and API key (secret; a phone
+ * The settings that travel between devices. Deliberately excluded: server URL setting and API key (secret; a phone
  * may use the LAN address and a tablet the HTTPS one — which is also why "allow plain HTTP" stays per device), cache size, grid width, list/grid view, library sort and brightness
  * (per device), app lock / hide-in-recents (security, per device), update/sync bookkeeping.
  */
@@ -162,7 +162,10 @@ object SyncMerge {
         local: SyncSnapshot,
         remote: SyncSnapshot,
     ): Pair<MergeResult, SyncSnapshot> {
-        val sameServer = remote.server.isBlank() || local.server.isBlank() || remote.server == local.server
+        // Files written before userinfo was stripped may still hold `user:pass@host`; plan() must see the same server.
+        val remoteServer = serverId(remote.server)
+        val localServer = serverId(local.server)
+        val sameServer = remoteServer.isEmpty() || localServer.isEmpty() || remoteServer == localServer
         val settingsWin = remote.settingsChangedAt > local.settingsChangedAt
         val orderWin = remote.categoryOrderChangedAt > local.categoryOrderChangedAt && sameServer
         val searchesWin = remote.searchesChangedAt > local.searchesChangedAt
@@ -187,6 +190,7 @@ object SyncMerge {
             categoryOrderChangedAt = if (orderWin) remote.categoryOrderChangedAt else local.categoryOrderChangedAt,
             recentSearches = if (searchesWin) remote.recentSearches.take(MAX_RECENT_SEARCHES) else local.recentSearches,
             searchesChangedAt = maxOf(local.searchesChangedAt, remote.searchesChangedAt),
+            server = localServer,
             progress = mergedRows,
             deletedProgress = tombstones,
         )
@@ -201,7 +205,13 @@ object SyncMerge {
         return result to merged
     }
 
-    /** Server identity used to avoid mixing histories of different LANraragi instances: host + port + path, scheme-agnostic. */
-    fun serverId(serverUrl: String): String =
-        serverUrl.trim().substringAfter("://").trimEnd('/').lowercase()
+    /**
+     * Server identity used to avoid mixing histories of different LANraragi instances: host + port + path, scheme-agnostic.
+     * It is written to the sync file, so credentials in the URL (`user:pass@`) are dropped.
+     */
+    fun serverId(serverUrl: String): String {
+        val rest = serverUrl.trim().substringAfter("://").trimEnd('/').lowercase()
+        val authority = rest.substringBefore('/')
+        return authority.substringAfterLast('@') + rest.substring(authority.length)
+    }
 }

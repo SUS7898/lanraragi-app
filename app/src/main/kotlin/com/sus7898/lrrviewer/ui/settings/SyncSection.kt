@@ -51,7 +51,7 @@ fun SyncSection(graph: AppGraph, settings: AppSettings) {
         Text(
             "설정·읽기 기록·작품별 읽기 방향·카테고리 순서·검색 기록을 파일 하나로 두 기기가 함께 씁니다. " +
                 "폰과 태블릿에서 같은 파일(Synology Drive, Google Drive 등)을 연결하면 앱을 열 때와 닫을 때 자동으로 합칩니다. " +
-                "평점·즐겨찾기는 서버에 저장되므로 따로 동기화하지 않아도 됩니다. 서버 주소와 API 키는 파일에 넣지 않습니다.",
+                "평점·즐겨찾기는 서버에 저장되므로 따로 동기화하지 않아도 됩니다. API 키는 넣지 않습니다. 서버를 구분하기 위한 주소(호스트·경로)는 들어갑니다.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

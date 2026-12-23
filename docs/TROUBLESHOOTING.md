@@ -439,6 +439,12 @@
   원인: 로컬 기록의 쪽 번호를 그대로 넘겼다. 해결: 미완독이면 `-1`(리더가 로컬·서버 중 큰 값). 완독이면 0, "처음부터 읽기"도 0(의도한 되감기).
 - 규칙: 특정 쪽을 **지정해 여는** 곳(목차·전체 페이지·처음부터)만 쪽 번호를 넘기고, "이어서"는 항상 `-1`.
 
+### K-11. 동기화 파일에 서버 주소의 `user:pass@`가 그대로 들어감 / 이상한 목차 하나로 화면이 죽음 (묶음 A)
+- 동기화: `SyncMerge.serverId`가 스킴만 떼고 userinfo를 남겼다. 화면과 SECURITY.md는 "서버 주소를 넣지 않는다"고 적혀 있어 사실과도 달랐다.
+  해결: userinfo 제거 + 문구 정정. 합칠 때 파일 쪽 값도 같은 함수로 정리해야 한다 — 안 그러면 옛 파일이 "다른 서버"로 보여 기록을 건너뛴 채 덮어쓴다.
+  userinfo를 쓰는 주소라면 두 기기의 앱을 모두 갱신해야 한다(옛 앱은 정리된 파일을 다른 서버로 본다).
+- 목차: `JsonElement.jsonPrimitive`는 값이 객체·배열이면 **예외를 던진다**. 관대한 파싱에는 `as? JsonPrimitive`를 쓴다.
+
 ## L. 릴리스 CI 강화 (묶음 R, 2026-12-23)
 
 ### L-1. 무엇이 문제였고 어떻게 바꿨나
@@ -474,7 +480,7 @@
 - mobsfscan은 1.2.0으로 고정. 발견과 고장 모두 종료 코드 1이라 `--no-fail`로 발견은 통과시키고 고장만 실패시킨다. semgrep이 없거나 실패하면 **종료 코드 0**에
   JSON `errors`에만 남으므로 그 필드도 검사한다(로컬 venv에서 재현: `bin`이 PATH에 없으면 Kotlin 규칙이 통째로 빠진다).
 - 이렇게 해서 드러난 것: ERROR `android_kotlin_intent_redirection`(`InstallResultReceiver.kt`)이 이전 실행에서도 나오고 있었지만 아무도 알 수 없었다.
-  수신기는 `exported=false`이고 `PackageInstaller`가 준 확인 인텐트를 여는 표준 방식이라 오탐으로 판단. `.mobsf` 정리는 BACKLOG P2-6에 남김(지금은 경고로 표시).
+  수신기는 `exported=false`이고 `PackageInstaller`가 준 확인 인텐트를 여는 표준 방식이라 오탐으로 판단. 매니페스트와 `UpdateManager`(명시적 `PendingIntent` 하나)를 다시 확인하고 `.mobsf`에 근거와 함께 등록했다(묶음 A).
 
 ### L-4. 모의 실행 (태그·실제 키 없이 파이프라인 전체 시험)
 - Actions → Release → Run workflow → 브랜치 선택, `dry_run` 체크. 또는
