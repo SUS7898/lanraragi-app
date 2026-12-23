@@ -1,7 +1,9 @@
 package com.sus7898.lrrviewer.data
 
 import com.sus7898.lrrviewer.data.ServerScanController.JobOp
-import com.sus7898.lrrviewer.data.ServerScanController.Rescan
+import com.sus7898.lrrviewer.data.ServerScanController.Scan
+import com.sus7898.lrrviewer.data.ServerScanController.ScanKind
+import com.sus7898.lrrviewer.data.ServerScanController.ScanResult
 import com.sus7898.lrrviewer.data.ServerScanController.Watcher
 import com.sus7898.lrrviewer.data.api.LrrApi
 import com.sus7898.lrrviewer.data.api.LrrAuthInterceptor
@@ -35,7 +37,7 @@ import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
-/** docs/design/2026-12-server-scan.md §6. MockWebServer with a path dispatcher and localhost (§F-3, §F-5). */
+/** docs/design/2026-12-server-scan.md §6, 2026-12-bundle-a.md A4. MockWebServer with a path dispatcher and localhost (§F-3, §F-5). */
 class ServerScanControllerTest {
 
     private lateinit var server: MockWebServer
@@ -48,7 +50,17 @@ class ServerScanControllerTest {
     /** Archive counts returned by successive `/api/info` calls; the last one repeats. */
     @Volatile private var infoCounts = listOf(1234)
     private val infoCalls = AtomicInteger(0)
+    /** This many `/api/info` calls fail first. */
+    private val infoFailures = AtomicInteger(0)
+    @Volatile private var hasPassword = true
     @Volatile private var shinobuMissing = false
+    /** Body of the restart / rescan answer. */
+    @Volatile private var scanBody = """{"operation":"x","success":1,"new_pid":1727}"""
+    /** This many metadata PUTs answer 423 (locked) first. */
+    private val lockedPuts = AtomicInteger(0)
+    private val putAttempts = AtomicInteger(0)
+    /** Clock of the controllers made by [controller]. */
+    @Volatile private var clock = 1_000_000L
     private val detailPolls = ConcurrentHashMap<String, AtomicInteger>()
     private val thumbPolls = AtomicInteger(0)
 
@@ -75,12 +87,13 @@ class ServerScanControllerTest {
                 fun json(body: String) = MockResponse().setBody(body)
                 return when {
                     path == "/api/info" -> {
+                        if (infoFailures.getAndDecrement() > 0) return MockResponse().setResponseCode(500)
                         val n = infoCalls.getAndIncrement()
-                        json("""{"version":"0.9.30","total_archives":"${infoCounts[minOf(n, infoCounts.size - 1)]}"}""")
+                        json("""{"version":"0.9.30","has_password":"${if (hasPassword) 1 else 0}","total_archives":"${infoCounts[minOf(n, infoCounts.size - 1)]}"}""")
                     }
                     path == "/api/shinobu" -> if (shinobuMissing) MockResponse().setResponseCode(404) else json("""{"success":1,"is_alive":1,"pid":"1608"}""")
-                    path == "/api/shinobu/rescan" -> json("""{"operation":"shinobu_rescan","success":1,"new_pid":1727}""")
-                    path == "/api/shinobu/restart" -> json("""{"operation":"shinobu_restart","success":1,"new_pid":1728}""")
+                    path == "/api/shinobu/rescan" || path == "/api/shinobu/restart" ->
+                        if (shinobuMissing) MockResponse().setResponseCode(404) else json(scanBody)
                     path == "/api/archives/untagged" ->
                         if (untaggedCode != 200) MockResponse().setResponseCode(untaggedCode)
                         else json(untaggedIds.joinToString(",", "[", "]") { "\"$it\"" })
@@ -112,6 +125,8 @@ class ServerScanControllerTest {
                     path == "/api/archives/u1/metadata" && request.method == "GET" ->
                         json("""{"arcid":"u1","title":"Title 1","tags":"date_added:1700000000","summary":"sum"}""")
                     path == "/api/archives/u1/metadata" && request.method == "PUT" -> {
+                        putAttempts.incrementAndGet()
+                        if (lockedPuts.getAndDecrement() > 0) return MockResponse().setResponseCode(423).setBody("""{"error":"locked"}""")
                         val form = request.body.readUtf8().split("&").associate {
                             val (k, v) = it.split("=", limit = 2)
                             k to URLDecoder.decode(v, "UTF-8")
@@ -143,8 +158,17 @@ class ServerScanControllerTest {
 
     private fun controller() = ServerScanController(
         api, settings, scope,
-        rescanIntervalMs = 10, jobIntervalMs = 10, rescanTimeoutMs = 60_000, tagJobTimeoutMs = 60_000,
+        scanIntervalMs = 5, jobIntervalMs = 10, tagJobTimeoutMs = 60_000, now = { clock },
     )
+
+    /** Starts a scan, polls it like a visible screen until it ends. */
+    private suspend fun scanToEnd(c: ServerScanController, kind: ScanKind): Scan.Finished {
+        val poll = scope.launch { c.pollWhileVisible() }
+        assertTrue(c.startScan(kind))
+        val done = withTimeout(20_000) { c.state.first { it.scan is Scan.Finished }.scan as Scan.Finished }
+        poll.cancelAndJoin()
+        return done
+    }
 
     @Test
     fun `without an API key the status is read but nothing is written`() = runBlocking<Unit> {
@@ -156,12 +180,13 @@ class ServerScanControllerTest {
         assertEquals(Watcher.Unknown, s.watcher)
         assertEquals(listOf("u1", "u2", "u3"), s.untagged)
         assertTrue(s.plugins.isEmpty())
-        c.rescan()
+        assertFalse(c.checkWritable())
+        assertFalse(c.startScan(ScanKind.Quick))
         c.regenThumbnails(false)
         c.clearSearchCache()
         c.startTagging("chaika")
         delay(100)
-        assertEquals(Rescan.Idle, c.state.value.rescan)
+        assertEquals(Scan.Idle, c.state.value.scan)
         assertEquals(JobOp.Idle, c.state.value.thumbs)
         assertNull(c.state.value.tagRun)
         assertTrue(seen().none { it.startsWith("POST") || it.startsWith("DELETE") || it.endsWith("/api/shinobu") })
@@ -190,27 +215,190 @@ class ServerScanControllerTest {
     }
 
     @Test
-    fun `rescan follows the archive count until it settles`() = runBlocking<Unit> {
-        infoCounts = listOf(1234, 1241)
-        val c = controller()
-        val poll = scope.launch { c.pollWhileVisible() }
-        c.rescan()
-        val done = withTimeout(10_000) { c.state.first { it.rescan is Rescan.Done }.rescan as Rescan.Done }
-        assertEquals(Rescan.Done(before = 1234, after = 1241, newCount = 7, timedOut = false), done)
+    fun `quick scan restarts the watcher and waits for a late first archive`() = runBlocking<Unit> {
+        infoCounts = List(16) { 10 } + 12
+        val done = scanToEnd(controller(), ScanKind.Quick)
+        assertEquals(Scan.Finished(ScanKind.Quick, before = 10, after = 12, result = ScanResult.Added(2), watcherAlive = true, newTotal = 7), done)
+        assertTrue("POST /api/shinobu/restart" in seen())
+        assertFalse("POST /api/shinobu/rescan" in seen())
+    }
+
+    @Test
+    fun `full scan clears the file list and waits longer for the first archive`() = runBlocking<Unit> {
+        infoCounts = List(50) { 10 } + 13
+        val done = scanToEnd(controller(), ScanKind.Full)
+        assertEquals(ScanResult.Added(3), done.result)
         assertTrue("POST /api/shinobu/rescan" in seen())
+        assertFalse("POST /api/shinobu/restart" in seen())
+    }
+
+    @Test
+    fun `a long gap between two archives does not end the scan`() = runBlocking<Unit> {
+        infoCounts = listOf(10) + List(ServerScanController.SETTLED_POLLS) { 11 } + 12
+        assertEquals(ScanResult.Added(2), scanToEnd(controller(), ScanKind.Quick).result)
+    }
+
+    @Test
+    fun `no change ends as nothing yet, later for a full scan`() = runBlocking<Unit> {
+        infoCounts = listOf(500)
+        val done = scanToEnd(controller(), ScanKind.Quick)
+        assertEquals(ScanResult.NoneYet, done.result)
+        assertEquals(500, done.after)
+        assertEquals(1 + ServerScanController.QUICK_NONE_POLLS, infoCalls.get())
+        infoCalls.set(0)
+        assertEquals(ScanResult.NoneYet, scanToEnd(controller(), ScanKind.Full).result)
+        assertEquals(1 + ServerScanController.FULL_NONE_POLLS, infoCalls.get())
+    }
+
+    @Test
+    fun `a scan that never settles gives up with maybe still running`() = runBlocking<Unit> {
+        infoCounts = (10..100_000).toList()
+        val done = scanToEnd(controller(), ScanKind.Quick)
+        assertEquals(ScanResult.StillRunningMaybe, done.result)
+        assertEquals(ServerScanController.MAX_POLLS, done.added)
+    }
+
+    @Test
+    fun `success 0 in a 200 answer is a failure`() = runBlocking<Unit> {
+        scanBody = """{"operation":"shinobu_restart","success":0,"error":"no watcher"}"""
+        val c = controller()
+        c.startScan(ScanKind.Quick)
+        val failed = withTimeout(5_000) { c.state.first { it.scan is Scan.Failed }.scan as Scan.Failed }
+        assertTrue(failed.message.contains("no watcher"))
+    }
+
+    @Test
+    fun `an unknown count before the scan is not turned into an increase`() = runBlocking<Unit> {
+        infoFailures.set(1)
+        infoCounts = listOf(12, 12, 14)
+        val done = scanToEnd(controller(), ScanKind.Quick)
+        assertNull(done.before)
+        assertEquals(14, done.after)
+        assertEquals(ScanResult.Added(null), done.result)
+        assertNull(done.added)
+    }
+
+    @Test
+    fun `a second scan is refused while one is running`() = runBlocking<Unit> {
+        val c = controller()
+        assertTrue(c.startScan(ScanKind.Quick))
+        assertFalse(c.startScan(ScanKind.Full))
+        withTimeout(5_000) { c.state.first { (it.scan as? Scan.Running)?.accepted == true } }
+        assertFalse(c.startScan(ScanKind.Quick))
+        assertEquals(1, seen().count { it.startsWith("POST /api/shinobu") })
+    }
+
+    @Test
+    fun `an old server without the scan API is Unsupported`() = runBlocking<Unit> {
+        shinobuMissing = true
+        val c = controller()
+        c.startScan(ScanKind.Quick)
+        withTimeout(5_000) { c.state.first { it.scan == Scan.Unsupported } }
+    }
+
+    @Test
+    fun `a server without a password takes a scan without a key`() = runBlocking<Unit> {
+        settings.value = settings.value.copy(apiKey = "")
+        hasPassword = false
+        val c = controller()
+        assertFalse(c.canWriteNow) // server info not read yet
+        assertTrue(c.checkWritable())
+        assertTrue(c.startScan(ScanKind.Quick))
+        withTimeout(5_000) { c.state.first { (it.scan as? Scan.Running)?.accepted == true } }
+        assertTrue("POST /api/shinobu/restart" in seen())
+    }
+
+    @Test
+    fun `two visible screens share one polling loop and the second takes over`() = runBlocking<Unit> {
+        infoCounts = listOf(500)
+        val c = controller()
+        val first = scope.launch { c.pollWhileVisible() }
+        val second = scope.launch { c.pollWhileVisible() }
+        c.startScan(ScanKind.Quick)
+        withTimeout(5_000) { c.state.first { ((it.scan as? Scan.Running)?.polls ?: 0) >= 5 } }
+        first.cancelAndJoin()
+        withTimeout(10_000) { c.state.first { it.scan is Scan.Finished } }
+        // One request per counted poll (one more when the cancelled loop had a request on its way), never two loops' worth.
+        assertTrue("info calls: ${infoCalls.get()}", infoCalls.get() in 21..22)
+        second.cancelAndJoin()
+    }
+
+    @Test
+    fun `nothing counts down while no screen polls`() = runBlocking<Unit> {
+        infoCounts = listOf(10, 13)
+        val c = controller()
+        c.startScan(ScanKind.Quick)
+        withTimeout(5_000) { c.state.first { (it.scan as? Scan.Running)?.accepted == true } }
+        delay(300) // the screens are away: longer than 20 poll intervals
+        assertEquals(0, (c.state.value.scan as Scan.Running).polls)
+        val poll = scope.launch { c.pollWhileVisible() }
+        val done = withTimeout(10_000) { c.state.first { it.scan is Scan.Finished }.scan as Scan.Finished }
+        assertEquals(ScanResult.Added(3), done.result)
         poll.cancelAndJoin()
     }
 
     @Test
-    fun `rescan with no new files ends after the count stays the same`() = runBlocking<Unit> {
-        infoCounts = listOf(500)
+    fun `a finished scan is announced once and warns before the next one`() = runBlocking<Unit> {
+        infoCounts = listOf(10, 11)
         val c = controller()
-        val poll = scope.launch { c.pollWhileVisible() }
-        c.rescan()
-        val done = withTimeout(10_000) { c.state.first { it.rescan is Rescan.Done }.rescan as Rescan.Done }
-        assertEquals(500, done.before)
-        assertEquals(500, done.after)
-        poll.cancelAndJoin()
+        assertFalse(c.scanEndedRecently())
+        val done = scanToEnd(c, ScanKind.Quick)
+        val notice = c.state.value.scanNotice!!
+        assertEquals(done, notice.scan)
+        c.consumeScanNotice(notice.id + 1) // a stale snackbar must not swallow a newer notice
+        assertEquals(notice, c.state.value.scanNotice)
+        c.consumeScanNotice(notice.id)
+        assertNull(c.state.value.scanNotice)
+
+        c.dismissBanner()
+        assertTrue(c.state.value.bannerDismissed)
+        withTimeout(5_000) { while (!c.scanEndedRecently()) delay(5) }
+        clock += 5 * 60_000L
+        assertFalse(c.scanEndedRecently())
+        c.startScan(ScanKind.Quick)
+        assertFalse(c.state.value.bannerDismissed)
+    }
+
+    @Test
+    fun `tagging is refused while a scan runs`() = runBlocking<Unit> {
+        val c = controller()
+        c.loadStatus()
+        c.startScan(ScanKind.Quick)
+        c.startTagging("chaika")
+        assertNull(c.state.value.tagRun)
+        delay(100)
+        assertEquals(0, seen().count { it == "POST /api/plugins/queue" })
+    }
+
+    @Test
+    fun `a locked archive is read again and retried twice`() = runBlocking<Unit> {
+        lockedPuts.set(2)
+        val run = runToEnd(controller())
+        assertEquals(1, run.changed)
+        assertEquals(1, run.failed) // u3, as always
+        assertEquals(3, putAttempts.get())
+        assertEquals(3, seen().count { it == "GET /api/archives/u1/metadata" })
+        assertEquals("date_added:1700000000, artist:a, group:b", puts().single()["tags"])
+    }
+
+    @Test
+    fun `an archive that stays locked fails after the retries`() = runBlocking<Unit> {
+        lockedPuts.set(99)
+        val run = runToEnd(controller())
+        assertEquals(0, run.changed)
+        assertEquals(2, run.failed)
+        assertEquals(3, putAttempts.get())
+        assertTrue(puts().isEmpty())
+    }
+
+    @Test
+    fun `changing the server forgets a running scan`() = runBlocking<Unit> {
+        val c = controller()
+        c.startScan(ScanKind.Quick)
+        withTimeout(5_000) { c.state.first { (it.scan as? Scan.Running)?.accepted == true } }
+        settings.value = settings.value.copy(apiKey = "other")
+        withTimeout(5_000) { c.state.first { it.scan == Scan.Idle } }
+        assertFalse(c.scanEndedRecently())
     }
 
     @Test
@@ -258,8 +446,8 @@ class ServerScanControllerTest {
     fun `the poll loop ends cleanly when its scope is cancelled`() = runBlocking<Unit> {
         infoCounts = (1..100_000).toList() // keeps changing: never settles
         val c = controller()
-        c.rescan()
-        withTimeout(5_000) { c.state.first { it.rescan is Rescan.Requested } }
+        c.startScan(ScanKind.Quick)
+        withTimeout(5_000) { c.state.first { it.scan is Scan.Running } }
         var failure: Throwable? = null
         val poll = scope.launch {
             try {
@@ -273,8 +461,8 @@ class ServerScanControllerTest {
         poll.cancelAndJoin()
         assertTrue(poll.isCancelled)
         assertTrue(failure is kotlinx.coroutines.CancellationException)
-        // Still "requested": leaving the screen does not end the rescan, coming back resumes polling.
-        assertTrue(c.state.value.rescan is Rescan.Requested)
+        // Still running: leaving the screen does not end the scan, coming back resumes polling.
+        assertTrue(c.state.value.scan is Scan.Running)
     }
 
     @Test
@@ -377,20 +565,6 @@ class ServerScanControllerTest {
         delay(300)
         assertTrue(puts().isEmpty())
         assertEquals(null, c.state.value.tagRun)
-    }
-
-    @Test
-    fun `rescan timeout counts only time spent polling`() = runBlocking<Unit> {
-        infoCounts = listOf(10, 13)
-        val c = ServerScanController(api, settings, scope, rescanIntervalMs = 10, jobIntervalMs = 10, rescanTimeoutMs = 50)
-        c.rescan()
-        withTimeout(5_000) { c.state.first { it.rescan is Rescan.Requested } }
-        delay(300) // the screen is away: longer than the timeout, but nothing polls
-        val poll = scope.launch { c.pollWhileVisible() }
-        val done = withTimeout(10_000) { c.state.first { it.rescan is Rescan.Done }.rescan as Rescan.Done }
-        assertFalse(done.timedOut)
-        assertEquals(13, done.after)
-        poll.cancelAndJoin()
     }
 
     @Test

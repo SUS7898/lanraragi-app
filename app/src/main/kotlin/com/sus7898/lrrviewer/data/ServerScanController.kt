@@ -18,14 +18,18 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
- * "서버 스캔·정리" (docs/design/2026-12-server-scan.md): content-folder rescan, metadata plugins on untagged archives,
- * thumbnail regeneration, search cache. Every job runs on the server; this class triggers them and follows their progress.
+ * "서버 스캔·정리" (docs/design/2026-12-server-scan.md, 2026-12-bundle-a.md A4): find new files, metadata plugins on untagged
+ * archives, thumbnail regeneration, search cache. Every job runs on the server; this class triggers them and follows their
+ * progress.
  *
- * Lives in AppGraph so the state survives leaving the screen. Status polling (rescan count, thumbnail job) runs only while
- * the screen is visible ([pollWhileVisible]); a tagging run keeps going on [scope] because the server only computes the
+ * Lives in AppGraph so the state survives leaving the screen and the library can show it. Status polling (scan, thumbnail
+ * job) runs only while a screen that shows it is visible ([pollWhileVisible]); a tagging run keeps going on [scope] because the server only computes the
  * tags and this class writes them (see [MinionJobDetail][com.sus7898.lrrviewer.data.api.MinionJobDetail]).
  * Pure Kotlin + coroutines (no Android) so it runs in JVM tests.
  */
@@ -33,9 +37,8 @@ class ServerScanController(
     private val api: LrrApi,
     private val settings: StateFlow<AppSettings>,
     private val scope: CoroutineScope,
-    private val rescanIntervalMs: Long = 3_000,
+    private val scanIntervalMs: Long = 3_000,
     private val jobIntervalMs: Long = 2_000,
-    private val rescanTimeoutMs: Long = 10 * 60_000L,
     private val tagJobTimeoutMs: Long = 5 * 60_000L,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
@@ -47,19 +50,69 @@ class ServerScanController(
         data class Failed(val message: String) : Watcher
     }
 
-    sealed interface Rescan {
-        data object Idle : Rescan
-        data object Requesting : Rescan
-        /**
-         * Waiting for the archive count to settle; [latest] is the last count seen. [polledMs] = time spent polling (the
-         * timeout counts only that: polling pauses while the screen is away, and the scan may have finished meanwhile).
-         */
-        data class Requested(val startedAt: Long, val before: Int, val latest: Int, val polledMs: Long = 0) : Rescan
-        /** [newCount]: archives flagged NEW afterwards (null when unknown). [timedOut]: gave up waiting, may still run. */
-        data class Done(val before: Int, val after: Int, val newCount: Int?, val timedOut: Boolean = false) : Rescan
-        data class Failed(val message: String) : Rescan
-        data object Unsupported : Rescan
+    enum class ScanKind {
+        /** Watcher restart: registers only files the server does not know yet. */
+        Quick,
+
+        /** Clears the server's file list and checks every file again. */
+        Full,
     }
+
+    sealed interface ScanResult {
+        /** [count] new archives; null when the count before the scan could not be read. */
+        data class Added(val count: Int?) : ScanResult
+
+        /** Nothing so far. The server has no "scan finished" signal, so it may still be checking. */
+        data object NoneYet : ScanResult
+
+        /** Gave up watching while archives were still coming in, or without ever reading the count. */
+        data object StillRunningMaybe : ScanResult
+    }
+
+    /** A scan of the content folder, quick or full: one state for both, so they cannot run over each other. */
+    sealed interface Scan {
+        data object Idle : Scan
+
+        /**
+         * [before] / [latest]: archive count before the request (null = could not be read) and in the last poll.
+         * [changedAtPoll]: poll number of the last change. [polls]: polls so far. Limits count polls, not elapsed time: polling
+         * pauses while no screen shows it. [accepted]: the server took the request; until then there is nothing to poll.
+         */
+        data class Running(
+            val kind: ScanKind,
+            val before: Int? = null,
+            val latest: Int? = null,
+            val changedAtPoll: Int? = null,
+            val polls: Int = 0,
+            val accepted: Boolean = false,
+        ) : Scan {
+            val added: Int? get() = if (before != null && latest != null) (latest - before).coerceAtLeast(0) else null
+        }
+
+        /** [watcherAlive]: file watcher state at the end (null = unknown). [newTotal]: all archives flagged NEW, not only this scan's. */
+        data class Finished(
+            val kind: ScanKind,
+            val before: Int?,
+            val after: Int?,
+            val result: ScanResult,
+            val watcherAlive: Boolean? = null,
+            val newTotal: Int? = null,
+        ) : Scan {
+            /** Archives added as far as the counts tell; null when the count before the scan is unknown. */
+            val added: Int? get() = if (before != null && after != null) (after - before).coerceAtLeast(0) else null
+
+            /** There is something to show under "신규". */
+            val foundNew: Boolean get() = result is ScanResult.Added || (added ?: 0) > 0
+        }
+
+        data class Failed(val message: String) : Scan
+
+        /** Old server: no `/api/shinobu`. */
+        data object Unsupported : Scan
+    }
+
+    /** A finished scan to announce once in a snackbar ([consumeScanNotice]). */
+    data class ScanNotice(val id: Long, val scan: Scan.Finished)
 
     data class TagRun(
         val plugin: String,
@@ -89,7 +142,10 @@ class ServerScanController(
         val info: ServerInfo? = null,
         val infoError: String? = null,
         val watcher: Watcher = Watcher.Unknown,
-        val rescan: Rescan = Rescan.Idle,
+        val scan: Scan = Scan.Idle,
+        /** The library banner of the current [scan] was closed; a new scan shows it again. */
+        val bannerDismissed: Boolean = false,
+        val scanNotice: ScanNotice? = null,
         /** Untagged archive IDs; null = not counted yet. */
         val untagged: List<String>? = null,
         val untaggedError: String? = null,
@@ -109,14 +165,19 @@ class ServerScanController(
 
     private var tagJob: Job? = null
 
-    /** Consecutive identical archive counts seen since a rescan request (rescan poll only). */
-    private var sameCount = 0
+    private var scanJob: Job? = null
+
+    /** When the last scan was given up watching (it may still run on the server); 0 = never. */
+    @Volatile private var scanEndedAt = 0L
+
+    /** One polling loop at a time, however many screens ask ([pollWhileVisible]). */
+    private val pollLock = Mutex()
 
     /** A thumbnail job finished and the screen has not cleared the image memory cache for it yet ([takeThumbsDone]). */
     @Volatile private var thumbsDoneUnseen = false
 
-    /** Write actions need the API key (all of them are 🔑 on the server). */
-    val hasKey: Boolean get() = settings.value.apiKey.isNotBlank()
+    /** Write actions (all 🔑 on the server) are possible right now; see [canWrite]. */
+    val canWriteNow: Boolean get() = canWrite(settings.value, _state.value.info)
 
     init {
         // Another server or key: stop a tagging run (its job ids and results belong to the old server) and forget everything.
@@ -128,7 +189,9 @@ class ServerScanController(
                 .collect {
                     tagJob?.cancel()
                     tagJob = null
-                    sameCount = 0
+                    scanJob?.cancel()
+                    scanJob = null
+                    scanEndedAt = 0L
                     _state.value = ScanState()
                 }
         }
@@ -144,7 +207,21 @@ class ServerScanController(
         return v
     }
 
+    /** The snackbar of notice [id] is gone (shown or cancelled); called from a `finally` (§K-6). */
+    fun consumeScanNotice(id: Long) = _state.update { if (it.scanNotice?.id == id) it.copy(scanNotice = null) else it }
+
+    fun dismissBanner() = _state.update { it.copy(bannerDismissed = true) }
+
     // ------------------------------------------------------------------ status
+
+    /** [canWriteNow], after reading the server info when that alone decides (no API key yet, info not loaded). */
+    suspend fun checkWritable(): Boolean {
+        if (!canWriteNow && _state.value.info == null) {
+            val server = settings.value.serverUrl
+            attempt { api.info() }.getOrNull()?.let { i -> if (settings.value.serverUrl == server) _state.update { it.copy(info = i) } }
+        }
+        return canWriteNow
+    }
 
     /** Server info, watcher, untagged count and plugin list. Each part fails on its own. */
     suspend fun loadStatus() {
@@ -153,7 +230,7 @@ class ServerScanController(
             val info = attempt { api.info() }
             _state.update { it.copy(info = info.getOrNull() ?: it.info, infoError = info.exceptionOrNull()?.userMessage()) }
 
-            val watcher: Watcher = if (!hasKey) {
+            val watcher: Watcher = if (!canWriteNow) {
                 Watcher.Unknown
             } else {
                 val r = attempt { api.shinobuStatus() }
@@ -163,7 +240,7 @@ class ServerScanController(
 
             countUntagged()
 
-            if (hasKey) {
+            if (canWriteNow) {
                 val plugins = attempt { api.metadataPlugins() }
                 _state.update { s ->
                     plugins.fold(
@@ -193,44 +270,48 @@ class ServerScanController(
 
     // ------------------------------------------------------------------ actions
 
-    /** 🔑 Content-folder rescan: remembers the archive count, then [pollWhileVisible] watches it grow. */
-    fun rescan() {
-        if (!hasKey || _state.value.rescan is Rescan.Requesting || _state.value.rescan is Rescan.Requested) return
-        _state.update { it.copy(rescan = Rescan.Requesting) }
-        sameCount = 0
-        scope.launch {
-            val before = attempt { api.info() }.getOrNull()?.total_archives ?: _state.value.info?.total_archives ?: 0
-            val r = attempt { api.shinobuRescan() }
+    /**
+     * 🔑 Asks the server to look for files ([ScanKind]) and remembers the archive count; [pollWhileVisible] then watches it.
+     * Refused (false) while a scan is being watched, because a second request restarts the watcher and kills the first scan,
+     * and without write access.
+     */
+    fun startScan(kind: ScanKind): Boolean {
+        if (!canWriteNow) return false
+        val started = Scan.Running(kind)
+        while (true) {
+            val s = _state.value
+            if (s.scan is Scan.Running) return false
+            if (_state.compareAndSet(s, s.copy(scan = started, bannerDismissed = false, scanNotice = null))) break
+        }
+        scanJob = scope.launch {
+            // Only a count read now: an older one would report files added since then as found by this scan.
+            val before = attempt { api.info() }.getOrNull()?.total_archives
+            val r = attempt { if (kind == ScanKind.Quick) api.shinobuRestart() else api.shinobuRescan() }
             _state.update { s ->
-                r.fold(
-                    { s.copy(rescan = Rescan.Requested(now(), before, before)) },
-                    { e -> s.copy(rescan = if (e.isMissingEndpoint()) Rescan.Unsupported else Rescan.Failed(e.userMessage())) },
+                // Not when the state was reset meanwhile (server changed).
+                if (s.scan != started) s else s.copy(
+                    scan = r.fold(
+                        { started.copy(before = before, latest = before, accepted = true) },
+                        { e -> if (e.isMissingEndpoint()) Scan.Unsupported else Scan.Failed(e.userMessage()) },
+                    ),
                 )
             }
         }
+        return true
     }
 
-    /** 🔑 Restarts the file watcher (no rescan). */
-    fun restartWatcher() {
-        if (!hasKey) return
-        scope.launch {
-            attempt { api.shinobuRestart() }.fold(
-                { _state.update { it.copy(message = "파일 감시자를 다시 시작했습니다") } },
-                { e -> _state.update { it.copy(message = "재시작 실패: ${e.userMessage()}") } },
-            )
-            val r = attempt { api.shinobuStatus() }
-            r.getOrNull()?.let { s -> _state.update { it.copy(watcher = Watcher.Status(s.is_alive, s.pid)) } }
-        }
-    }
+    /** The last scan ended (for this app) less than five minutes ago: a new one may cut off what the server still does. */
+    fun scanEndedRecently(): Boolean = scanEndedAt > 0 && now() - scanEndedAt in 0 until RECENT_SCAN_MS
 
     /**
      * 🔑 Runs metadata plugin [namespace] on every untagged archive: at most [TAG_WINDOW] jobs at a time on the server,
      * and each result is written back (tags appended, title/summary when the plugin returns them). [stopTagging] stops
-     * queueing; jobs already queued still finish and are applied.
+     * queueing; jobs already queued still finish and are applied. Refused while a scan runs: the server's own plugins write
+     * the metadata of new archives then, and the metadata API overwrites.
      */
     fun startTagging(namespace: String) {
         val ids = _state.value.untagged ?: return
-        if (!hasKey || ids.isEmpty() || tagJob?.isActive == true) return
+        if (!canWriteNow || ids.isEmpty() || tagJob?.isActive == true || _state.value.scan is Scan.Running) return
         _state.update { it.copy(tagRun = TagRun(plugin = namespace, total = ids.size)) }
         val serverUrl = settings.value.serverUrl
         tagJob = scope.launch { runTagging(namespace, ids, serverUrl) }
@@ -341,9 +422,22 @@ class ServerScanController(
     /**
      * Writes a plugin result to the archive the way the web UI's batch tagging does: new tags appended, title and summary
      * replaced when given. The metadata API overwrites all three, so they are re-sent from a fresh read. Returns true when
-     * something changed.
+     * something changed. HTTP 423 = the server has the archive locked (it is writing it itself): read again and retry.
      */
     private suspend fun applyPluginResult(arcid: String, newTags: String, newTitle: String?, newSummary: String?): Boolean {
+        var retries = 0
+        while (true) {
+            try {
+                return writePluginResult(arcid, newTags, newTitle, newSummary)
+            } catch (e: LrrException.HttpError) {
+                if (e.code != HTTP_LOCKED || retries >= MAX_LOCK_RETRIES) throw e
+                retries++
+                delay(jobIntervalMs)
+            }
+        }
+    }
+
+    private suspend fun writePluginResult(arcid: String, newTags: String, newTitle: String?, newSummary: String?): Boolean {
         if (newTags.isBlank() && newTitle == null && newSummary.isNullOrBlank()) return false
         val fresh = api.metadata(arcid)
         val tags = listOf(fresh.tags.orEmpty().trim().trim(','), newTags).filter { it.isNotBlank() }.joinToString(", ")
@@ -358,7 +452,7 @@ class ServerScanController(
     /** 🔑 Queues thumbnail regeneration ([force] = all, else only missing); [pollWhileVisible] follows the job. */
     fun regenThumbnails(force: Boolean) {
         val t = _state.value.thumbs
-        if (!hasKey || t is JobOp.Requesting || t is JobOp.Running) return
+        if (!canWriteNow || t is JobOp.Requesting || t is JobOp.Running) return
         _state.update { it.copy(thumbs = JobOp.Requesting) }
         scope.launch {
             val r = attempt { api.regenThumbnails(force) }
@@ -368,7 +462,7 @@ class ServerScanController(
 
     /** 🔑 */
     fun clearSearchCache() {
-        if (!hasKey || _state.value.cache is JobOp.Requesting) return
+        if (!canWriteNow || _state.value.cache is JobOp.Requesting) return
         _state.update { it.copy(cache = JobOp.Requesting) }
         scope.launch {
             val r = attempt { api.clearSearchCache() }
@@ -383,55 +477,76 @@ class ServerScanController(
 
     // ------------------------------------------------------------------ polling
 
-    /** Follows a rescan (archive count) and a thumbnail job; the screen runs this while visible and cancels it on leave. */
+    /**
+     * Follows a scan (archive count) and a thumbnail job; a screen runs this while visible and cancels it on leave. A second
+     * caller waits until the first is gone, so two screens (during a transition) never poll twice.
+     */
     suspend fun pollWhileVisible() {
-        coroutineScope {
-            launch {
-                while (true) {
-                    if (_state.value.rescan is Rescan.Requested) pollRescanOnce()
-                    delay(rescanIntervalMs)
+        pollLock.withLock {
+            coroutineScope {
+                launch {
+                    while (true) {
+                        pollScanOnce()
+                        delay(scanIntervalMs)
+                    }
                 }
-            }
-            launch {
-                while (true) {
-                    if (_state.value.thumbs is JobOp.Running) pollThumbsOnce()
-                    delay(jobIntervalMs)
+                launch {
+                    while (true) {
+                        if (_state.value.thumbs is JobOp.Running) pollThumbsOnce()
+                        delay(jobIntervalMs)
+                    }
                 }
             }
         }
     }
 
-    private suspend fun pollRescanOnce() {
-        val r = _state.value.rescan as? Rescan.Requested ?: return
+    private suspend fun pollScanOnce() {
+        val r = _state.value.scan as? Scan.Running ?: return
+        if (!r.accepted) return
         val count = attempt { api.info() }.getOrNull()?.total_archives
-        val polled = r.polledMs + rescanIntervalMs
-        if (count == null) {
-            val next = r.copy(polledMs = polled)
-            _state.update { s -> if (s.rescan == r) s.copy(rescan = next) else s }
-            if (polled > rescanTimeoutMs) finishRescan(next, r.latest, timedOut = true)
-            return
+        val polls = r.polls + 1
+        val next = when {
+            // Not read: says nothing about the scan, so the quiet time does not advance either.
+            count == null -> r.copy(polls = polls, changedAtPoll = r.changedAtPoll?.plus(1))
+            r.latest != null && count != r.latest -> r.copy(polls = polls, latest = count, changedAtPoll = polls)
+            else -> r.copy(polls = polls, latest = count)
         }
-        sameCount = if (count == r.latest) sameCount + 1 else 1
-        val next = r.copy(latest = count, polledMs = polled)
-        _state.update { s -> if (s.rescan == r) s.copy(rescan = next) else s }
-        // Settled (checked before the timeout): the count grew and then stayed the same for 3 polls; or it never moved for
-        // 10 polls (no new files).
-        val settled = (count != r.before && sameCount >= 3) || (count == r.before && sameCount >= 10)
-        when {
-            settled -> finishRescan(next, count, timedOut = false)
-            polled > rescanTimeoutMs -> finishRescan(next, count, timedOut = true)
+        val current = _state.updateAndGet { s -> if (s.scan == r) s.copy(scan = next) else s }
+        if (current.scan != next) return // reset meanwhile (server changed)
+        val changedAt = next.changedAtPoll
+        val quietLimit = if (next.kind == ScanKind.Quick) QUICK_NONE_POLLS else FULL_NONE_POLLS
+        val result = when {
+            changedAt != null && polls - changedAt >= SETTLED_POLLS -> settledResult(next)
+            changedAt == null && polls >= quietLimit -> if (next.latest == null) ScanResult.StillRunningMaybe else ScanResult.NoneYet
+            polls >= MAX_POLLS -> ScanResult.StillRunningMaybe
+            else -> return
         }
+        finishScan(next, result)
     }
 
-    private suspend fun finishRescan(r: Rescan.Requested, after: Int, timedOut: Boolean) {
-        sameCount = 0
-        val newCount = attempt { api.newCount() }.getOrNull()
-        val info = attempt { api.info() }.getOrNull()
-        _state.update { s ->
-            // Not when the state was reset meanwhile (server changed).
-            if (s.rescan !is Rescan.Requested) s else s.copy(rescan = Rescan.Done(r.before, after, newCount, timedOut), info = info ?: s.info)
+    /** The count changed and then stayed: how many were added. A lower or equal count is "nothing new", not "+0". */
+    private fun settledResult(r: Scan.Running): ScanResult {
+        val before = r.before ?: return ScanResult.Added(null)
+        val added = (r.latest ?: before) - before
+        return if (added > 0) ScanResult.Added(added) else ScanResult.NoneYet
+    }
+
+    private suspend fun finishScan(r: Scan.Running, result: ScanResult) {
+        val watcher = attempt { api.shinobuStatus() }.getOrNull()
+        val newTotal = attempt { api.newCount() }.getOrNull()
+        val finished = Scan.Finished(r.kind, r.before, r.latest, result, watcher?.is_alive, newTotal)
+        val current = _state.updateAndGet { s ->
+            if (s.scan != r) s else s.copy(
+                scan = finished,
+                scanNotice = ScanNotice(System.nanoTime(), finished),
+                watcher = watcher?.let { Watcher.Status(it.is_alive, it.pid) } ?: s.watcher,
+                info = s.info?.copy(total_archives = r.latest ?: s.info.total_archives),
+            )
         }
-        countUntagged()
+        if (current.scan != finished) return
+        scanEndedAt = now()
+        // On the app scope: the caller's polling loop may end with the scan.
+        recountUntagged()
     }
 
     private suspend fun pollThumbsOnce() {
@@ -458,11 +573,32 @@ class ServerScanController(
 
     private fun Throwable.isMissingEndpoint(): Boolean = this is LrrException.HttpError && (code == 404 || code == 405)
 
-    private companion object {
+    companion object {
+        /**
+         * 🔑 actions work with an API key, or on a server without a password. Without a key the server info must have been read:
+         * an unknown server counts as protected.
+         */
+        fun canWrite(settings: AppSettings, info: ServerInfo?): Boolean = settings.apiKey.isNotBlank() || (info != null && !info.has_password)
+
+        /** Polls without any change before a scan counts as "nothing yet": 60 s for a quick scan, 3 min for a full one. */
+        internal const val QUICK_NONE_POLLS = 20
+        internal const val FULL_NONE_POLLS = 60
+
+        /** Polls without a further change after the first one (30 s): slow plugins leave gaps between new archives. */
+        internal const val SETTLED_POLLS = 10
+
+        /** Upper limit (10 min). */
+        internal const val MAX_POLLS = 200
+
+        private const val RECENT_SCAN_MS = 5 * 60_000L
+
         /** Plugin jobs in flight on the server at once. */
-        const val TAG_WINDOW = 3
+        private const val TAG_WINDOW = 3
 
         /** Queue requests failing in a row (network, server down) before the run ends. */
-        const val MAX_QUEUE_FAILURES = 3
+        private const val MAX_QUEUE_FAILURES = 3
+
+        private const val HTTP_LOCKED = 423
+        private const val MAX_LOCK_RETRIES = 2
     }
 }

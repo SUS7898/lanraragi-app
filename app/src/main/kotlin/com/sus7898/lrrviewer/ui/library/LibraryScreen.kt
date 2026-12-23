@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
@@ -49,12 +50,19 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import com.sus7898.lrrviewer.AppGraph
 import com.sus7898.lrrviewer.data.ReadingProgress
+import com.sus7898.lrrviewer.data.ServerScanController
+import com.sus7898.lrrviewer.data.ServerScanController.Scan
+import com.sus7898.lrrviewer.data.ServerScanController.ScanKind
 import com.sus7898.lrrviewer.data.api.Category
 import com.sus7898.lrrviewer.data.api.SearchQuery
 import com.sus7898.lrrviewer.data.sortCategories
 import com.sus7898.lrrviewer.ui.common.EmptyView
 import com.sus7898.lrrviewer.ui.common.ErrorView
 import com.sus7898.lrrviewer.ui.common.LoadingView
+import com.sus7898.lrrviewer.ui.settings.SCAN_QUICK_LABEL
+import com.sus7898.lrrviewer.ui.settings.scanConfirmText
+import com.sus7898.lrrviewer.ui.settings.scanResultText
+import com.sus7898.lrrviewer.ui.settings.scanStatusText
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
@@ -93,6 +101,8 @@ fun LibraryScreen(
     // Until the history has loaded the header's presence is unknown: scroll positions are neither saved nor restored then.
     val historyLoaded by rememberUpdatedState(historyOrNull != null)
     val continueReading = remember(historyOrNull) { historyOrNull.orEmpty().filter { !it.isCompleted }.take(12) }
+    val scanState by graph.serverScan.state.collectAsStateWithLifecycle()
+    var confirmScan by remember { mutableStateOf(false) }
     var searchFocused by remember { mutableStateOf(false) }
     val suggestions = remember(state.tagStats, state.searchText) { SearchSuggest.suggest(state.tagStats, state.searchText) }
 
@@ -109,6 +119,7 @@ fun LibraryScreen(
 
     // Back from the results of a tag tapped in the detail screen: that detail again, on top of the restored library.
     val openArchive by rememberUpdatedState(onOpenArchive)
+    val openServerScan by rememberUpdatedState(onOpenServerScan)
     LaunchedEffect(vm) { vm.reopenArchive.collect { openArchive(it) } }
 
     LaunchedEffect(gridState) {
@@ -144,6 +155,25 @@ fun LibraryScreen(
         }
             .distinctUntilChanged()
             .collect { (last, total) -> if (total > 0 && last >= total - 8) vm.loadMore() }
+    }
+
+    // A server scan found files: refresh by itself when that moves nothing (see onScanCount).
+    val scanCount = when (val s = scanState.scan) {
+        is Scan.Running -> s.latest?.let { it to s.before }
+        is Scan.Finished -> s.after?.let { it to s.before }
+        else -> null
+    }
+    LaunchedEffect(scanCount) {
+        scanCount?.let { (count, before) -> vm.onScanCount(count, before, atTop = gridState.firstVisibleItemIndex == 0) }
+    }
+    // Consumed in finally, by id: leaving mid-snackbar must not announce the same scan again (TROUBLESHOOTING K-6).
+    LaunchedEffect(scanState.scanNotice) {
+        val n = scanState.scanNotice ?: return@LaunchedEffect
+        try {
+            snackbar.showSnackbar(scanResultText(n.scan))
+        } finally {
+            graph.serverScan.consumeScanNotice(n.id)
+        }
     }
 
     LaunchedEffect(state.message) {
@@ -214,6 +244,22 @@ fun LibraryScreen(
                 onMinRating = vm::setMinRating,
                 listView = settings.libraryListView,
                 onToggleView = { scope.launch { graph.settings.edit { it.copy(libraryListView = !it.libraryListView) } } },
+                scanEnabled = scanState.scan !is Scan.Running,
+                onScan = {
+                    scope.launch {
+                        // Not possible here (no key, old server): the scan screen says why.
+                        if (graph.serverScan.checkWritable() && scanState.scan != Scan.Unsupported) confirmScan = true else openServerScan()
+                    }
+                },
+            )
+            ScanBanner(
+                state = scanState,
+                onDetails = onOpenServerScan,
+                onShowNew = {
+                    graph.serverScan.dismissBanner()
+                    vm.applyRequest(LibraryRequest.NewOnly)
+                },
+                onDismiss = graph.serverScan::dismissBanner,
             )
 
             PullToRefreshBox(
@@ -317,6 +363,48 @@ fun LibraryScreen(
 
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
     }
+
+    if (confirmScan) {
+        AlertDialog(
+            onDismissRequest = { confirmScan = false },
+            title = { Text(SCAN_QUICK_LABEL) },
+            text = { Text(scanConfirmText(graph.serverScan.scanEndedRecently())) },
+            confirmButton = {
+                TextButton(onClick = { confirmScan = false; graph.serverScan.startScan(ScanKind.Quick) }) { Text("실행") }
+            },
+            dismissButton = { TextButton(onClick = { confirmScan = false }) { Text("취소") } },
+        )
+    }
+}
+
+/** One line about the server scan below the filters, until it is closed; nothing when no scan was asked for. */
+@Composable
+private fun ScanBanner(state: ServerScanController.ScanState, onDetails: () -> Unit, onShowNew: () -> Unit, onDismiss: () -> Unit) {
+    val scan = state.scan
+    val text = scanStatusText(scan)
+    if (text == null || state.bannerDismissed) return
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(vertical = 8.dp),
+            )
+            when {
+                scan is Scan.Finished && scan.foundNew -> TextButton(onClick = onShowNew) { Text("보기") }
+                scan is Scan.Running || scan is Scan.Failed -> TextButton(onClick = onDetails) { Text("자세히") }
+            }
+            if (scan !is Scan.Running) {
+                IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, contentDescription = "알림 닫기") }
+            }
+        }
+    }
 }
 
 @Composable
@@ -328,6 +416,8 @@ private fun FilterRow(
     onMinRating: (Int) -> Unit,
     listView: Boolean = false,
     onToggleView: () -> Unit = {},
+    scanEnabled: Boolean = true,
+    onScan: () -> Unit = {},
 ) {
     val q = state.query
     var categoryMenu by remember { mutableStateOf(false) }
@@ -438,6 +528,13 @@ private fun FilterRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+
+        AssistChip(
+            onClick = onScan,
+            enabled = scanEnabled,
+            label = { Text(SCAN_QUICK_LABEL) },
+            leadingIcon = { Icon(Icons.Filled.Sync, contentDescription = null, Modifier.size(18.dp)) },
+        )
     }
 
     if (customSortDialog) {

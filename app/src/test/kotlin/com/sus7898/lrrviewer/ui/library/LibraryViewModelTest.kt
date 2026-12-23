@@ -526,4 +526,47 @@ class LibraryViewModelTest {
         restored.back() // no saved view: the filters
         assertEquals(SearchQuery(sortBy = "title", order = "asc"), restored.state.value.query)
     }
+
+    // ------------------------------------------------------------------ server scan (docs/design/2026-12-bundle-a.md A4)
+
+    @Test
+    fun `new archives of a scan refresh the plain library at the top only`() = main.runTest {
+        val vm = newVm()
+        loaded(vm, "a")
+        val requests = searchStarts.size
+        suspend fun refreshes(): Int {
+            withTimeout(10_000) { vm.state.first { !it.loading && !it.refreshing } }
+            return searchStarts.size - requests
+        }
+        vm.onScanCount(10, before = 10, atTop = true)
+        assertEquals("nothing new", 0, refreshes())
+        vm.onScanCount(12, before = 10, atTop = true)
+        assertEquals("two more at the top", 1, refreshes())
+        vm.onScanCount(12, before = 10, atTop = true)
+        assertEquals("the same count again", 1, refreshes())
+        vm.onScanCount(13, before = 10, atTop = false)
+        assertEquals("scrolled down", 1, refreshes())
+        vm.setQuery(vm.state.value.query.copy(category = "SET_1"))
+        assertEquals("the category itself", 2, refreshes())
+        vm.onScanCount(14, before = 10, atTop = true)
+        assertEquals("filtered", 2, refreshes())
+    }
+
+    @Test
+    fun `the banner opens NEW only, fetched again even when it was the previous view`() = main.runTest {
+        val vm = newVm()
+        loaded(vm, "a")
+        vm.applyRequest(LibraryRequest.NewOnly)
+        loaded(vm, "a")
+        assertEquals("true", searchUrls.last().queryParameter("newonly"))
+        vm.setQuery(vm.state.value.query.copy(category = "SET_1"))
+        loaded(vm, "r-SET_1")
+        val requests = searchStarts.size
+        vm.applyRequest(LibraryRequest.NewOnly)
+        withTimeout(10_000) { vm.state.first { !it.refreshing && !it.loading } }
+        assertEquals(SearchQuery(newOnly = true), vm.state.value.query)
+        assertEquals(requests + 1, searchStarts.size)
+        vm.back()
+        assertEquals("SET_1", vm.state.value.query.category)
+    }
 }

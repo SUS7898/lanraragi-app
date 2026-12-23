@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
-"""Server scan screen (docs/design/2026-12-server-scan.md) against mock_lrr.py: open from Settings, rescan (+3 archives),
-"신규 보기" opens the library on NEW only, tag the untagged archives with the mock plugin (one in three fails).
-Needs an API key in the app (any value: the mock server does not check it); `scan` types one when the screen asks for it."""
+"""Server scan (docs/design/2026-12-bundle-a.md A4) against a freshly started mock_lrr.py: "새 파일 찾기" from the library chip
+(+2 archives, banner, "보기" = NEW only), a refused request (success 0), the full rescan on the scan screen (+3), then tag the
+5 untagged archives with the mock plugin (one in three fails).
+The mock has no password by default, so no API key is needed; with LRR_MOCK_PASSWORD=1 `scan` types one when asked for it."""
 import time
+import urllib.request
 
 from smoke import find, healthy, key, nodes, ok, shell, size, tap, tap_xy, to_library
-from ui import clear_logs, shot
+from ui import MOCK_PORT, clear_logs, shot
 
 
 def scroll_to(text, tries=8, exact=False):
@@ -43,13 +45,65 @@ def open_scan():
     if not ok("scan entry in settings", n is not None):
         return False
     tap_xy(n["x"], n["y"], 2.5)
-    return ok("scan screen", find("콘텐츠 폴더 재스캔") is not None)
+    return ok("scan screen", find("전체 재스캔", exact=True) is not None)
 
 
 def confirm(button):
     if not tap(button, wait=1.2, exact=True):
         return False
     return tap("실행", wait=1.5, exact=True)
+
+
+def wait_for(*texts, tries=40):
+    """The first node containing one of [texts]. A scan ends 30 s after its last new archive, so this can take a minute."""
+    for _ in range(tries):
+        ns = nodes()
+        for t in texts:
+            n = find(t, ns)
+            if n:
+                return n
+        time.sleep(2)
+    return None
+
+
+def mock_mode(query):
+    urllib.request.urlopen(f"http://127.0.0.1:{MOCK_PORT}/__mode?{query}", timeout=10).read()
+
+
+def find_chip(text):
+    """The scan chip is the last one of the filter row: scroll the row to its end first."""
+    for _ in range(6):
+        n = find(text, exact=True)
+        if n:
+            return n
+        row = find("완독 숨김", exact=True) or find("평점") or find("전체 카테고리")
+        if not row:
+            return None
+        w, _h = size()
+        shell(f"input swipe {int(w * 0.85)} {row['y']} {int(w * 0.15)} {row['y']} 300")
+        time.sleep(0.8)
+    return None
+
+
+def library_scan():
+    """Library chip -> confirmation -> banner -> "보기"."""
+    to_library()
+    chip = find_chip("새 파일 찾기")
+    if not ok("library chip", chip is not None):
+        return
+    tap_xy(chip["x"], chip["y"], 2.0)
+    ok("chip asks first", find("아직 등록되지 않은 파일만") is not None)
+    ok("chip confirmed", tap("실행", wait=1.5, exact=True))
+    ok("banner while running", wait_for("새 파일 확인 중", tries=5) is not None)
+    done = wait_for("새 작품 +", "아직 새 작품이 없습니다", "스캔 요청 실패")
+    ok("banner done with +2", done is not None and "+2권" in done["text"], done["text"] if done else "")
+    shot("scan_banner_done")
+    time.sleep(5)  # the snackbar covers nothing, but let it go before reading the list
+    ok("banner opens NEW only", tap("보기", wait=3.0, exact=True))
+    texts = [n["text"] for n in nodes() if n["text"]]
+    ok("NEW list shows the found archives", any("found" in t for t in texts), texts[:12])
+    ok("banner closed", find("새 작품 +") is None)
+    key("BACK", 1.5)
 
 
 def scan():
@@ -59,30 +113,25 @@ def scan():
     if find("API 키가 필요합니다"):
         key("BACK", 1.0)
         ensure_api_key()
-        if not open_scan():
-            return
-    ok("watcher status shown", find("실행 중 (PID 4242)") is not None)
-    ok("untagged counted", find("미태그 0권") is not None or find("미태그") is not None)
-
-    ok("rescan confirmed", confirm("재스캔"))
-    done = None
-    for _ in range(30):
-        done = find("완료 ·")
-        if done:
-            break
-        time.sleep(2)
-    ok("rescan done with +3", done is not None and "(+3)" in done["text"], done["text"] if done else "")
-    shot("scan_rescan_done")
-
-    tap("신규 보기", wait=3.0, exact=True)
-    texts = [n["text"] for n in nodes() if n["text"]]
-    ok("new-only library shows the rescanned archives", any("rescanned" in t for t in texts), texts[:12])
-    key("BACK", 1.5)  # view stack: back to the library before "신규 보기"
+    library_scan()
 
     if not open_scan():
         return
-    n = scroll_to("미태그 3권")
-    ok("3 untagged after rescan", n is not None)
+    mock_mode("scan_fail=1")
+    ok("refused scan confirmed", confirm("새 파일 찾기"))
+    ok("success 0 shown as a failure", wait_for("스캔 요청 실패", tries=5) is not None)
+    mock_mode("scan_fail=0")
+    ok("full rescan confirmed", confirm("전체 재스캔"))
+    done = wait_for("지금까지 +", "아직 새 작품이 없습니다", "스캔 요청 실패")
+    ok("full rescan done with +3", done is not None and "+3권" in done["text"], done["text"] if done else "")
+    ok("watcher status shown", scroll_to("실행 중 (PID 4242)") is not None)
+    shot("scan_rescan_done")
+    key("BACK", 1.0)
+
+    if not open_scan():
+        return
+    n = scroll_to("미태그 5권")
+    ok("5 untagged after both scans", n is not None)
     # exact: "실행" alone (the hint and watcher lines contain it as a substring, e.g. "실행 중 (PID …)").
     run = scroll_to("실행", exact=True)
     ok("tagging run button", run is not None)
@@ -91,11 +140,12 @@ def scan():
         ok("tagging confirmed", tap("실행", wait=1.5, exact=True))  # dialog button
     fin = None
     for _ in range(30):
-        fin = find("3 / 3 완료")
+        fin = find("5 / 5 완료")
         if fin:
             break
         time.sleep(2)
-    ok("tagging finished 3/3 with failures counted", fin is not None and "실패 1" in fin["text"], fin["text"] if fin else "")
+    # Mock job ids 5001..5005: 5001 and 5004 are the "every third" failures.
+    ok("tagging finished 5/5 with failures counted", fin is not None and "실패 2" in fin["text"], fin["text"] if fin else "")
     shot("scan_tagging_done")
 
     for name in ("없는 것만", "비우기"):

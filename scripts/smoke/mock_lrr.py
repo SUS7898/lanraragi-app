@@ -43,8 +43,8 @@ ARCHIVES = {
     "b" * 39 + "9": ("18 animated gif", portrait(4, 500, 700, "GIF")),
 }
 CORRUPT = "b" * 39 + "4"
-# Control through GET /__mode?race=1&nonce=1&late_max=600&slow=3000
-MODE = {"race": 0, "nonce": 0, "late_max": 600, "slow": 3000, "corrupt_ok": 0}
+# Control through GET /__mode?race=1&nonce=1&late_max=600&slow=3000. scan_fail=1: scan requests answer 200 with success 0.
+MODE = {"race": 0, "nonce": 0, "late_max": 600, "slow": 3000, "corrupt_ok": 0, "scan_fail": 0}
 NONCE = [0]
 FIRST = {}
 FIRST_LOCK = threading.Lock()
@@ -60,10 +60,17 @@ BOOKMARK = ""
 JOBS = {}
 THUMB_READY = set()
 
-# Server scan (docs/design/2026-12-server-scan.md): a rescan adds 3 untagged NEW archives after 2 more /api/info polls;
-# plugin jobs finish after 2 detail polls, every third one fails (success 0).
-SCAN = {"rescan_polls": -1, "added": False, "plugin_jobs": {}, "next_job": 5000}
-NEW_ARCS = {"c" * 39 + str(i): (f"2{i} rescanned {i}", portrait(5, 1000, 1500)) for i in range(1, 4)}
+# LRR_MOCK_PASSWORD=1: the server reports a password and refuses scan requests without an Authorization header.
+HAS_PASSWORD = os.environ.get("LRR_MOCK_PASSWORD", "0") == "1"
+
+# Server scan (docs/design/2026-12-bundle-a.md A4): the count stays the same for N /api/info polls and then grows. A watcher
+# restart ("새 파일 찾기") adds 2 untagged NEW archives after 2 polls, a full rescan 3 after 4 polls, each only once.
+# Plugin jobs finish after 2 detail polls, every third one fails (success 0).
+SCAN = {"kind": None, "polls": 0, "added": set(), "plugin_jobs": {}, "next_job": 5000}
+SCAN_ADDS = {
+    "restart": (2, {"d" * 39 + str(i): (f"3{i} found {i}", portrait(5, 1000, 1500)) for i in range(1, 3)}),
+    "rescan": (4, {"c" * 39 + str(i): (f"2{i} rescanned {i}", portrait(5, 1000, 1500)) for i in range(1, 4)}),
+}
 PLUGINS = [{"namespace": "mockmeta", "name": "Mock Metadata", "type": "metadata", "author": "smoke", "version": "1.0",
             "description": "Adds mock:tagged", "oneshot_arg": "Gallery URL (optional)", "icon": "", "parameters": [],
             "future_field": {"ignored": True}}]
@@ -73,18 +80,23 @@ def is_untagged(arc):
     return all(t.strip().split(":")[0] in ("date_added", "") for t in TAGS[arc].split(","))
 
 
-def rescan_tick():
-    """Called on each /api/info: completes a pending rescan on the 3rd poll."""
-    if SCAN["rescan_polls"] < 0 or SCAN["added"]:
+def scan_tick():
+    """Called on each /api/info: a requested scan registers its archives once enough polls have passed."""
+    kind = SCAN["kind"]
+    if kind is None:
         return
-    SCAN["rescan_polls"] += 1
-    if SCAN["rescan_polls"] > 2:
-        for k, v in NEW_ARCS.items():
+    SCAN["polls"] += 1
+    quiet, archives = SCAN_ADDS[kind]
+    if SCAN["polls"] <= quiet:
+        return
+    if kind not in SCAN["added"]:
+        SCAN["added"].add(kind)
+        for k, v in archives.items():
             ARCHIVES[k] = v
             ISNEW[k] = True
             TAGS[k] = "date_added:1760000000"
             SUMMARY[k] = ""
-        SCAN["added"] = True
+    SCAN["kind"] = None
 
 
 def page_image(arc, index):
@@ -246,8 +258,8 @@ class H(BaseHTTPRequestHandler):
             return self._send(404, b"{}")
         p = parts[1:]
         if p == ["info"]:
-            rescan_tick()
-            return self._json({"name": "Mock LRR", "motd": "", "version": "0.9.50", "version_name": "Mock", "has_password": "0", "nofun_mode": "0", "archives_per_page": 100, "server_resizes_images": "0", "server_tracks_progress": "1", "authenticated_progress": "0", "total_archives": len(ARCHIVES), "total_pages_read": 0})
+            scan_tick()
+            return self._json({"name": "Mock LRR", "motd": "", "version": "0.9.50", "version_name": "Mock", "has_password": "1" if HAS_PASSWORD else "0", "nofun_mode": "0", "archives_per_page": 100, "server_resizes_images": "0", "server_tracks_progress": "1", "authenticated_progress": "0", "total_archives": len(ARCHIVES), "total_pages_read": 0})
         if p == ["search"] or p == ["search", "random"]:
             arcs = sorted(ARCHIVES, key=lambda k: ARCHIVES[k][0])
             if q.get("newonly") == "true":
@@ -268,11 +280,13 @@ class H(BaseHTTPRequestHandler):
             return self._json([{"namespace": "artist", "text": "mock", "weight": 12}, {"namespace": "language", "text": "korean", "weight": 12}])
         if p == ["shinobu"]:
             return self._json({"operation": "shinobu_status", "success": 1, "is_alive": 1, "pid": 4242})
-        if p == ["shinobu", "rescan"]:
-            SCAN["rescan_polls"] = 0
-            return self._json({"operation": "shinobu_rescan", "success": 1, "new_pid": 4243})
-        if p == ["shinobu", "restart"]:
-            return self._json({"operation": "shinobu_restart", "success": 1, "new_pid": 4244})
+        if p in (["shinobu", "rescan"], ["shinobu", "restart"]):
+            if HAS_PASSWORD and not self.headers.get("Authorization"):
+                return self._json({"error": "This API is protected and requires login or an API Key."}, 401)
+            if MODE["scan_fail"]:
+                return self._json({"operation": "shinobu_" + p[1], "success": 0, "error": "mock: watcher did not start"})
+            SCAN.update(kind=p[1], polls=0)
+            return self._json({"operation": "shinobu_" + p[1], "success": 1, "new_pid": 4243})
         if p == ["archives", "untagged"]:
             return self._json([a for a in sorted(ARCHIVES) if is_untagged(a)])
         if p == ["plugins", "metadata"]:

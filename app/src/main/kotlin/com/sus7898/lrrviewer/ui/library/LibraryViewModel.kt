@@ -118,6 +118,12 @@ class LibraryViewModel(
     /** The next first page belongs to a newly opened view: scroll to the top once more when it is there. */
     private var topOnArrival = false
 
+    /** Like [topOnArrival] after an automatic refresh: only if the list is still at the top when the page arrives. */
+    private var keepTopOnArrival = false
+
+    /** Archive count of the server scan the list was last compared with ([onScanCount]). */
+    private var lastScanCount: Int? = null
+
     /** Server URL, API key and grouping the current list was loaded with. */
     private var server: Triple<String, String, Boolean>? = null
 
@@ -159,6 +165,7 @@ class LibraryViewModel(
                     tagStatsRequested = false
                     // Category ids and searches belong to the old server too; a grouping change keeps them.
                     val newServer = before.first != now.first || before.second != now.second
+                    lastScanCount = null
                     _state.update {
                         val q = it.query.copy(groupTanks = now.third)
                         it.copy(
@@ -300,6 +307,7 @@ class LibraryViewModel(
     private fun restorePreviousView(): LibraryView? {
         val view = backStack.removeLastOrNull() ?: return null
         topOnArrival = false
+        keepTopOnArrival = false
         loadJob?.cancel()
         moreJob?.cancel()
         nextStart = view.nextStart
@@ -442,16 +450,28 @@ class LibraryViewModel(
                         endReached = page.fetched == 0 || query.hasRatingFilter || nextStart >= page.filtered,
                     )
                 }
-                if (topOnArrival) {
-                    topOnArrival = false
-                    scrollToTop()
-                }
+                val toTop = topOnArrival || (keepTopOnArrival && scrollIndex <= 0)
+                topOnArrival = false
+                keepTopOnArrival = false
+                if (toTop) scrollToTop()
             } catch (e: CancellationException) {
                 throw e // a newer refresh replaced this one: not an error
             } catch (e: Exception) {
                 _state.update { it.copy(loading = false, refreshing = false, error = e.userMessage()) }
             }
         }
+    }
+
+    /**
+     * A server scan reports [count] archives ([before] when it started). New ones refresh the list by themselves only when
+     * nothing can jump under the reader's eyes: the plain library, scrolled to the top ([atTop]). Otherwise the banner tells.
+     */
+    fun onScanCount(count: Int, before: Int?, atTop: Boolean) {
+        val grew = count > (lastScanCount ?: before ?: count)
+        lastScanCount = count
+        if (!grew || !atTop || _state.value.hasActiveFilters || backStack.isNotEmpty()) return
+        keepTopOnArrival = true
+        refresh()
     }
 
     fun loadMore() {

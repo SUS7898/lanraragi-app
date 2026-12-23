@@ -217,11 +217,17 @@ class LrrApi(
     /** 🔑 File watcher status. 404 on servers without the Shinobu API. */
     suspend fun shinobuStatus(): ShinobuStatus = getJson(api("shinobu").build())
 
-    /** 🔑 Clears the filemap and restarts the watcher: a full rescan of the content folder. */
-    suspend fun shinobuRescan() { send(api("shinobu", "rescan").build(), "POST") }
+    /** 🔑 Clears the filemap and restarts the watcher: every file of the content folder is checked again. */
+    suspend fun shinobuRescan() = shinobuAction("rescan")
 
-    /** 🔑 */
-    suspend fun shinobuRestart() { send(api("shinobu", "restart").build(), "POST") }
+    /** 🔑 Restarts the watcher, which registers the files its filemap does not know yet (a differential scan). */
+    suspend fun shinobuRestart() = shinobuAction("restart")
+
+    private suspend fun shinobuAction(name: String) {
+        val body = send(api("shinobu", name).build(), "POST")
+        val r = json.decodeFromString<ShinobuAction>(body)
+        if (!r.success) throw LrrException.HttpError(200, r.error.ifBlank { "서버가 파일 감시자를 시작하지 못했습니다." })
+    }
 
     /** IDs of archives without tags (same rule as the web UI's batch tagging). */
     suspend fun untaggedIds(): List<String> = getJson(api("archives", "untagged").build())

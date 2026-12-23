@@ -142,6 +142,16 @@ data class ShinobuStatus(
     @Serializable(with = LenientBooleanSerializer::class) val success: Boolean = false,
 )
 
+/**
+ * `POST /api/shinobu/restart|rescan` 🔑. The server can answer HTTP 200 with `success: 0` (watcher not started). A body
+ * without `success` counts as done.
+ */
+@Serializable
+data class ShinobuAction(
+    @Serializable(with = LenientBooleanSerializer::class) val success: Boolean = true,
+    @Serializable(with = LenientStringSerializer::class) val error: String = "",
+)
+
 /** `GET /api/plugins/{type}` 🔑 row; unknown keys (icon, parameters, registry, …) are ignored. */
 @Serializable
 data class PluginInfo(

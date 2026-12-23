@@ -39,16 +39,18 @@
 ## A4. 서재 스캔 요청 개편
 **서버 사실**: `POST /api/shinobu/restart` = 감시자 재시작 = filemap에 없는 파일만 등록(차등 스캔). `POST /api/shinobu/rescan` = filemap 삭제 후 전부 다시 확인. 둘 다 응답 `success`가 0일 수 있다(HTTP 200).
 1. **상태 통합** (`ServerScanController`): `Scan = Idle | Running(kind: Quick|Full, before: Int?, latest: Int?, changedAtPoll: Int?, polls: Int) | Finished(kind, before: Int?, after: Int?, result: Added(n) | NoneYet | StillRunningMaybe, watcherAlive: Boolean?) | Failed(message) | Unsupported`.
+   변경 이유(구현): `Running.accepted`(서버가 요청을 받기 전에는 폴링하지 않음)와 `Finished.newTotal`("전체 NEW N권" 표시용)을 더했고, `before`를 모를 때는 `Added(null)`이다.
    `startScan(kind)`: Running이면 거부. Quick → `shinobuRestart()`, Full → `shinobuRescan()`. 응답 본문을 파싱해 `success == false`면 `Failed`. 기존 `restartWatcher()`/`rescan()` 분리 상태는 제거.
 2. **판정**(3초 간격, 폴링한 시간만 계산): 변화 없음 → Quick 20회(60초)/Full 60회(3분) 뒤 `NoneYet`. 첫 변화 뒤 10회(30초) 연속 무변화 → `Added(after-before)`. 총 200회(10분) → `StillRunningMaybe`. `before`를 못 읽었으면 증가분을 표시하지 않는다(`Added` 대신 `after`만). 종료 시 `shinobuStatus()`로 생존 확인.
    종료 후 5분 안에 다시 시작하면 확인 문구에 "앞선 확인이 아직 돌고 있으면 끊깁니다" 추가.
 3. **쓰기 가능 조건**: `apiKey.isNotBlank() || (info != null && !info.has_password)` — 컨트롤러와 화면 모두. 불가 시 이유와 "설정 → 서버에서 API 키 입력" 안내.
 4. **태깅**: 스캔 `Running` 중 비활성("새 파일 확인이 끝난 뒤 실행하세요"). 메타데이터 PUT이 423이면 새로 읽어 최대 2회 재시도 후 실패 처리.
-5. **스캔 화면 문구/배치**: 맨 위 기본 버튼 **"새 파일 찾기"**, 그 아래 보조 "전체 재스캔". 설명: "새 파일 찾기는 아직 등록되지 않은 파일만 확인하고, 전체 재스캔은 파일 목록을 지우고 모든 파일을 다시 확인합니다(오래 걸림). 파일 복사가 끝난 뒤 누르세요."
+5. **스캔 화면 문구/배치**: 맨 위 기본 버튼 **"새 파일 찾기"**, 그 아래 보조 "전체 재스캔". 
+   설명: "새 파일 찾기는 아직 등록되지 않은 파일만 확인하고, 전체 재스캔은 파일 목록을 지우고 모든 파일을 다시 확인합니다(오래 걸림). 파일 복사가 끝난 뒤 누르세요."
    결과 문구: `지금까지 +N권` / `아직 새 작품이 없습니다. 서버에서 계속 확인 중일 수 있습니다` / 감시자 멈춤이면 "멈춤 — '새 파일 찾기'가 다시 시작합니다". "NEW N권"은 "전체 NEW N권". 한 줄 안내: "NAS에서 지운 파일은 스캔으로 목록에서 사라지지 않습니다."
    틀린 기존 문구("재스캔은 하지 않습니다", "디스크를 한 번 모두 읽음", "모두 서버 설정을 바꾸므로") 삭제.
 6. **서재 진입점**: `LibraryScreen` 필터 줄 끝에 `AssistChip("새 파일 찾기")`. 탭 → 확인 다이얼로그(위 설명 첫 문장 + 실행) → `startScan(Quick)`. 쓰기 불가면 다이얼로그 대신 스캔 화면으로 이동(거기서 이유 안내). 당겨서 새로고침에는 연결하지 않는다.
-7. **서재 배너**(필터 줄 아래 한 줄, 스캔 상태가 Idle이 아니고 사용자가 닫지 않았을 때): Running `새 파일 확인 중 · +N권` + [자세히 → 스캔 화면]; Finished(Added) `새 작품 +N권` + [보기 → `LibraryRequest.NewOnly`] + ✕; NoneYet/StillRunningMaybe 문구 + ✕; Failed 문구 + [자세히]. 완료 시 스낵바 1회(§K-6의 consume 규칙: `finally`에서 id 일치 시 소비).
+7. **서재 배너**(필터 줄 아래 한 줄, 스캔 상태가 Idle이 아니고 사용자가 닫지 않았을 때): Running `새 파일 확인 중 · +N권` + [자세히 → 스캔 화면]; Finished(Added) `새 작품 +N권` + [보기 → `LibraryRequest.NewOnly`] + ✕; NoneYet/StillRunningMaybe 문구 + ✕; Failed 문구 + [자세히] + ✕(변경 이유: ✕가 없으면 다음 스캔까지 닫을 수 없다). 완료 시 스낵바 1회(§K-6의 consume 규칙: `finally`에서 id 일치 시 소비).
 8. **자동 새로고침**: Running 중 `latest`가 증가했고 서재가 맨 위(`firstVisibleItemIndex == 0`)·필터 없음·스택 비어 있음이면 `vm.refresh()`. 아니면 배너만 갱신(자리 튐 금지).
 9. **폴링 위치**: 스캔이 Running이면 `HomeScreen`에서도 `repeatOnLifecycle(STARTED)`로 `controller.pollWhileVisible()` 호출. 컨트롤러는 동시에 한 루프만 돌게 보호(두 화면이 불러도 중복 요청 없음).
 10. `scripts/smoke/mock_lrr.py`: restart 후 2회 폴링 뒤 +2권, rescan 후 4회 뒤 +3권, `has_password`를 환경변수로 전환 가능, `success:0` 모드. `smoke_scan.py`를 새 화면 구조·서재 칩에 맞게 수정.

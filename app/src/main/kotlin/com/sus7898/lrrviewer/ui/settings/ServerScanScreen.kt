@@ -51,14 +51,16 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.sus7898.lrrviewer.AppGraph
 import com.sus7898.lrrviewer.data.ServerScanController.JobOp
-import com.sus7898.lrrviewer.data.ServerScanController.Rescan
+import com.sus7898.lrrviewer.data.ServerScanController.Scan
+import com.sus7898.lrrviewer.data.ServerScanController.ScanKind
+import com.sus7898.lrrviewer.data.ServerScanController.ScanResult
 import com.sus7898.lrrviewer.data.ServerScanController.Watcher
 
 /** A write action waiting for confirmation in a dialog. */
 private data class Confirm(val title: String, val text: String, val action: () -> Unit)
 
 /**
- * "서버 스캔·정리" (docs/design/2026-12-server-scan.md): rescan the content folder, tag untagged archives with a metadata
+ * "서버 스캔·정리" (docs/design/2026-12-server-scan.md, 2026-12-bundle-a.md A4): find new files, tag untagged archives with a metadata
  * plugin, regenerate thumbnails, clear the search cache. Status polling runs only while this screen is started.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -68,7 +70,9 @@ fun ServerScanScreen(graph: AppGraph, onBack: () -> Unit, onShowNew: () -> Unit)
     val c = vm.controller
     val state by vm.state.collectAsStateWithLifecycle()
     val settings by graph.settingsState.collectAsStateWithLifecycle()
-    val hasKey = settings.apiKey.isNotBlank()
+    val blocked = writeBlockedText(settings, state.info)
+    val canWrite = blocked == null
+    val scanning = state.scan is Scan.Running
     val snackbar = remember { SnackbarHostState() }
     var confirm by remember { mutableStateOf<Confirm?>(null) }
     var pluginNs by rememberSaveable { mutableStateOf<String?>(null) }
@@ -85,6 +89,14 @@ fun ServerScanScreen(graph: AppGraph, onBack: () -> Unit, onShowNew: () -> Unit)
             snackbar.showSnackbar(m)
         } finally {
             c.consumeMessage(m)
+        }
+    }
+    LaunchedEffect(state.scanNotice) {
+        val n = state.scanNotice ?: return@LaunchedEffect
+        try {
+            snackbar.showSnackbar(scanResultText(n.scan))
+        } finally {
+            c.consumeScanNotice(n.id)
         }
     }
     // New thumbnails keep their URLs: drop the decoded covers in memory once per finished job (the state outlives the screen).
@@ -110,14 +122,54 @@ fun ServerScanScreen(graph: AppGraph, onBack: () -> Unit, onShowNew: () -> Unit)
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (!hasKey) {
+            // Not while the server info is on its way: a server without a password needs no key.
+            if (blocked != null && (state.info != null || !state.loadingStatus)) {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
-                    Text(
-                        "이 화면의 동작은 모두 서버 설정을 바꾸므로 API 키가 필요합니다. 설정 → 서버 → API 키를 입력하세요.",
-                        modifier = Modifier.padding(12.dp),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+                    Text(blocked, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
                 }
+            }
+
+            // ---- scan
+            Section("새 작품 등록") {
+                Hint("$SCAN_EXPLANATION $SCAN_AFTER_COPY")
+                val scan = state.scan
+                val canScan = canWrite && !scanning && scan != Scan.Unsupported
+                Button(
+                    enabled = canScan,
+                    onClick = {
+                        confirm = Confirm(SCAN_QUICK_LABEL, scanConfirmText(c.scanEndedRecently())) { c.startScan(ScanKind.Quick) }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(SCAN_QUICK_LABEL) }
+                OutlinedButton(
+                    enabled = canScan,
+                    onClick = {
+                        confirm = Confirm(
+                            SCAN_FULL_LABEL,
+                            scanConfirmText(c.scanEndedRecently()) + "\n\n작품이 많으면 오래 걸리고 그동안 서버가 느려질 수 있습니다.",
+                        ) { c.startScan(ScanKind.Full) }
+                    },
+                ) { Text(SCAN_FULL_LABEL) }
+                val added = ((scan as? Scan.Finished)?.result as? ScanResult.Added)?.count
+                (if (added != null) "지금까지 +${added}권" else scanStatusText(scan))?.let { Status(it, error = scan is Scan.Failed || scan == Scan.Unsupported) }
+                when (scan) {
+                    is Scan.Running -> {
+                        val latest = scan.latest
+                        if (latest != null) Hint(if (scan.before != null) "${scan.before} → ${latest}권" else "지금 ${latest}권")
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                    is Scan.Finished -> {
+                        val detail = listOfNotNull(
+                            if (scan.before != null && scan.after != null) "${scan.before} → ${scan.after}권" else null,
+                            scan.newTotal?.let { "전체 NEW ${it}권" },
+                        )
+                        if (detail.isNotEmpty()) Hint(detail.joinToString(" · "))
+                        if (scan.watcherAlive == false) Status("파일 감시자: 멈춤 — '$SCAN_QUICK_LABEL'가 다시 시작합니다", error = true)
+                        if (scan.foundNew) OutlinedButton(onClick = onShowNew) { Text("신규 보기") }
+                    }
+                    else -> Unit
+                }
+                Hint(SCAN_DELETED_FILES)
             }
 
             // ---- server
@@ -131,59 +183,16 @@ fun ServerScanScreen(graph: AppGraph, onBack: () -> Unit, onShowNew: () -> Unit)
                     },
                     style = MaterialTheme.typography.bodyMedium,
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "파일 감시자(Shinobu): " + when (val w = state.watcher) {
-                            is Watcher.Status -> if (w.alive) "실행 중 (PID ${w.pid})" else "멈춤"
-                            Watcher.Unsupported -> "확인 불가 (구서버)"
-                            is Watcher.Failed -> "오류 — ${w.message}"
-                            Watcher.Unknown -> if (hasKey) "확인 중…" else "API 키 필요"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(
-                        enabled = hasKey && state.watcher != Watcher.Unsupported,
-                        onClick = { confirm = Confirm("파일 감시자 재시작", "새 파일을 감시하는 서버 프로세스를 다시 시작합니다. 재스캔은 하지 않습니다.", c::restartWatcher) },
-                    ) { Text("재시작") }
-                }
-                if (state.loadingStatus) LinearProgressIndicator(Modifier.fillMaxWidth())
-            }
-
-            // ---- rescan
-            Section("콘텐츠 폴더 재스캔") {
-                Hint("NAS의 콘텐츠 폴더를 처음부터 다시 훑어 새 파일을 등록합니다. 작품 수에 따라 몇 분 걸릴 수 있습니다.")
-                val r = state.rescan
-                Button(
-                    enabled = hasKey && r !is Rescan.Requesting && r !is Rescan.Requested && r != Rescan.Unsupported,
-                    onClick = {
-                        confirm = Confirm(
-                            "콘텐츠 폴더 재스캔",
-                            "서버가 콘텐츠 폴더 전체를 다시 읽습니다(디스크를 한 번 모두 읽음). 그동안 서버가 느려질 수 있습니다.",
-                            c::rescan,
-                        )
+                Text(
+                    "파일 감시자(Shinobu): " + when (val w = state.watcher) {
+                        is Watcher.Status -> if (w.alive) "실행 중 (PID ${w.pid})" else "멈춤 — '$SCAN_QUICK_LABEL'가 다시 시작합니다"
+                        Watcher.Unsupported -> "확인 불가 (구서버)"
+                        is Watcher.Failed -> "오류 — ${w.message}"
+                        Watcher.Unknown -> if (canWrite) "확인 중…" else "API 키 필요"
                     },
-                ) { Text("재스캔") }
-                when (r) {
-                    Rescan.Idle -> Unit
-                    Rescan.Requesting -> Status("재스캔 요청 중…")
-                    is Rescan.Requested -> {
-                        Status("재스캔 요청됨 · ${r.before} → ${r.latest}권 (${signed(r.latest - r.before)}) · 확인 중…")
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
-                    }
-                    is Rescan.Done -> {
-                        Status(
-                            buildString {
-                                append("완료 · ${r.before} → ${r.after}권 (${signed(r.after - r.before)})")
-                                r.newCount?.let { append(" · NEW ${it}권") }
-                                if (r.timedOut) append("\n10분이 지나 확인을 멈췄습니다. 서버에서 계속 진행 중일 수 있습니다.")
-                            },
-                        )
-                        OutlinedButton(onClick = onShowNew) { Text("신규 보기") }
-                    }
-                    is Rescan.Failed -> Status("실패: ${r.message}", error = true)
-                    Rescan.Unsupported -> Status("이 서버 버전은 앱에서 재스캔을 지원하지 않습니다(웹 UI를 이용하세요).", error = true)
-                }
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                if (state.loadingStatus) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
 
             // ---- tagging
@@ -200,7 +209,7 @@ fun ServerScanScreen(graph: AppGraph, onBack: () -> Unit, onShowNew: () -> Unit)
                 val running = run?.running == true
                 if (!state.taggingSupported) {
                     Status("이 서버 버전은 앱에서 플러그인 실행을 지원하지 않습니다.", error = true)
-                } else if (hasKey) {
+                } else if (canWrite) {
                     val selected = state.plugins.firstOrNull { it.namespace == pluginNs } ?: state.plugins.firstOrNull()
                     Box {
                         OutlinedButton(enabled = !running && state.plugins.isNotEmpty(), onClick = { pluginMenu = true }) {
@@ -229,7 +238,7 @@ fun ServerScanScreen(graph: AppGraph, onBack: () -> Unit, onShowNew: () -> Unit)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         val count = state.untagged?.size ?: 0
                         Button(
-                            enabled = !running && selected != null && count > 0,
+                            enabled = !running && !scanning && selected != null && count > 0,
                             onClick = {
                                 val plugin = selected ?: return@Button
                                 val ns = plugin.namespace
@@ -247,6 +256,7 @@ fun ServerScanScreen(graph: AppGraph, onBack: () -> Unit, onShowNew: () -> Unit)
                         }
                     }
                 }
+                if (scanning && !running) Hint("새 파일 확인이 끝난 뒤 실행하세요.")
                 if (run != null) {
                     LinearProgressIndicator(
                         progress = { if (run.total > 0) run.finished.toFloat() / run.total else 0f },
@@ -271,11 +281,11 @@ fun ServerScanScreen(graph: AppGraph, onBack: () -> Unit, onShowNew: () -> Unit)
                 val busy = t is JobOp.Requesting || t is JobOp.Running
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
-                        enabled = hasKey && !busy,
+                        enabled = canWrite && !busy,
                         onClick = { confirm = Confirm("없는 썸네일 만들기", "표지가 없는 작품의 썸네일만 서버에서 만듭니다.") { c.regenThumbnails(force = false) } },
                     ) { Text("없는 것만") }
                     OutlinedButton(
-                        enabled = hasKey && !busy,
+                        enabled = canWrite && !busy,
                         onClick = { confirm = Confirm("썸네일 전부 다시 만들기", "모든 작품의 표지를 다시 만듭니다. 작품이 많으면 오래 걸리고 서버 부하가 큽니다.") { c.regenThumbnails(force = true) } },
                     ) { Text("전부") }
                 }
@@ -295,7 +305,7 @@ fun ServerScanScreen(graph: AppGraph, onBack: () -> Unit, onShowNew: () -> Unit)
             Section("검색 캐시 비우기") {
                 Hint("검색 결과가 최근 변경을 반영하지 않을 때.")
                 Button(
-                    enabled = hasKey && state.cache != JobOp.Requesting,
+                    enabled = canWrite && state.cache != JobOp.Requesting,
                     onClick = { confirm = Confirm("검색 캐시 비우기", "서버에 저장된 이전 검색 결과를 지웁니다. 다음 검색이 조금 느릴 수 있습니다.", c::clearSearchCache) },
                 ) { Text("비우기") }
             }
@@ -331,8 +341,6 @@ private fun Hint(text: String) =
 @Composable
 private fun Status(text: String, error: Boolean = false) =
     Text(text, style = MaterialTheme.typography.bodyMedium, color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
-
-private fun signed(n: Int): String = if (n >= 0) "+$n" else "$n"
 
 private fun jobStateLabel(state: String): String = when (state) {
     "inactive" -> "대기 중"
