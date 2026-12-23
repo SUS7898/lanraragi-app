@@ -52,6 +52,8 @@ class SettingsRepository(private val context: Context, private val secure: Secur
         val WEBTOON_GAP = intPreferencesKey("webtoon_gap_dp")
         val AUTO_SCROLL_SPEED = intPreferencesKey("auto_scroll_speed")
         val LIBRARY_LIST = booleanPreferencesKey("library_list_view")
+        val LIBRARY_SORT = stringPreferencesKey("library_sort_by")
+        val LIBRARY_ORDER = stringPreferencesKey("library_order")
         val APP_LOCK = booleanPreferencesKey("app_lock")
         val APP_LOCK_GRACE = intPreferencesKey("app_lock_grace_sec")
         val HIDE_IN_RECENTS = booleanPreferencesKey("hide_in_recents")
@@ -140,6 +142,8 @@ class SettingsRepository(private val context: Context, private val secure: Secur
         webtoonGapDp = this[Keys.WEBTOON_GAP] ?: 0,
         autoScrollSpeed = this[Keys.AUTO_SCROLL_SPEED] ?: 3,
         libraryListView = this[Keys.LIBRARY_LIST] ?: false,
+        librarySortBy = this[Keys.LIBRARY_SORT]?.takeIf { it.isNotBlank() } ?: DEFAULT_LIBRARY_SORT,
+        libraryOrder = this[Keys.LIBRARY_ORDER]?.takeIf { it == "asc" || it == "desc" } ?: DEFAULT_LIBRARY_ORDER,
         appLock = this[Keys.APP_LOCK] ?: false,
         appLockGraceSec = this[Keys.APP_LOCK_GRACE] ?: 0,
         hideInRecents = this[Keys.HIDE_IN_RECENTS] ?: false,
@@ -181,6 +185,8 @@ class SettingsRepository(private val context: Context, private val secure: Secur
         this[Keys.WEBTOON_GAP] = s.webtoonGapDp.coerceIn(0, 32)
         this[Keys.AUTO_SCROLL_SPEED] = s.autoScrollSpeed.coerceIn(1, 10)
         this[Keys.LIBRARY_LIST] = s.libraryListView
+        this[Keys.LIBRARY_SORT] = s.librarySortBy
+        this[Keys.LIBRARY_ORDER] = s.libraryOrder
         this[Keys.APP_LOCK] = s.appLock
         this[Keys.APP_LOCK_GRACE] = s.appLockGraceSec.coerceIn(0, 3600)
         this[Keys.HIDE_IN_RECENTS] = s.hideInRecents

@@ -1,5 +1,6 @@
 package com.sus7898.lrrviewer.ui.library
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.sus7898.lrrviewer.data.AppSettings
@@ -15,12 +16,13 @@ import com.sus7898.lrrviewer.data.api.TagStat
 import com.sus7898.lrrviewer.data.api.userMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -31,6 +33,10 @@ class LibraryViewModel(
     progress: ReadingProgressRepository,
     /** Persists a submitted search in the recent-search list (SettingsRepository.recordSearch). */
     private val recordSearch: suspend (String) -> Unit = {},
+    /** Persists the sort (sortBy, order) for the next app start (AppSettings.librarySortBy / libraryOrder). */
+    private val saveSort: suspend (String, String) -> Unit = { _, _ -> },
+    /** Current query and search text, for when the system kills the process. The view stack is not saved. */
+    private val saved: SavedStateHandle = SavedStateHandle(),
 ) : ViewModel() {
 
     data class UiState(
@@ -54,7 +60,7 @@ class LibraryViewModel(
         val favoritesSupported: Boolean = true,
         /** Tag statistics for autocompletion; loaded once, the first time the search box gets focus. */
         val tagStats: List<TagStat> = emptyList(),
-        /** A previous view (before a search / tag / category change) can be restored with Back. */
+        /** A previous view (before a search, tag, category, filter or sort change) can be restored with Back. */
         val canGoBack: Boolean = false,
         /** Bumped whenever [pendingScroll] is set; the screen scrolls once per token. */
         val restoreToken: Int = 0,
@@ -66,15 +72,19 @@ class LibraryViewModel(
     ) {
         val favoritesOnly: Boolean get() = bookmarkCategoryId != null && query.category == bookmarkCategoryId
 
-        /** True when Back should reset the library instead of leaving the app. */
+        /** The search box holds text that was not submitted: Back drops it first, without touching the list. */
+        val hasDraftText: Boolean get() = searchText != query.filter
+
+        /** The shown results are filtered. Looks at the submitted query only, never at half-typed text ([hasDraftText]). */
         val hasActiveFilters: Boolean
-            get() = searchText.isNotEmpty() || query.filter.isNotEmpty() || query.category.isNotEmpty() ||
+            get() = query.filter.isNotEmpty() || query.category.isNotEmpty() ||
                 query.newOnly || query.untaggedOnly || query.hideCompleted || query.hasRatingFilter
     }
 
     /**
      * Everything needed to show a previous library view again without a network request (see
-     * docs/design/2026-12-library-back-stack.md). Kept in memory only; a process restart starts with an empty stack.
+     * docs/design/2026-12-library-back-stack.md and 2026-12-bundle-a.md A2). Kept in memory only; a process restart starts
+     * with an empty stack.
      */
     data class LibraryView(
         val query: SearchQuery,
@@ -89,14 +99,30 @@ class LibraryViewModel(
         val firstVisibleOffset: Int,
         /** False when the view was still loading (or had failed) when it was left: refresh it after restoring. */
         val complete: Boolean,
+        /** This view was left through a tag tap on this archive's detail screen: Back opens the detail again. */
+        val originArchiveId: String? = null,
     )
 
-    private val _state = MutableStateFlow(UiState(query = SearchQuery(groupTanks = settings.value.groupByTankoubon)))
+    private val _state = MutableStateFlow(initialState())
     val state = _state.asStateFlow()
+
+    private val _reopenArchive = Channel<String>(Channel.UNLIMITED)
+
+    /** One-shot: Back returned to a view that was left from this archive's detail screen; the screen opens it again. */
+    val reopenArchive = _reopenArchive.receiveAsFlow()
 
     private var loadJob: Job? = null
     private var moreJob: Job? = null
     private var tagStatsRequested = false
+
+    /** The next first page belongs to a newly opened view: scroll to the top once more when it is there. */
+    private var topOnArrival = false
+
+    /** Server URL, API key and grouping the current list was loaded with. */
+    private var server: Triple<String, String, Boolean>? = null
+
+    /** Sort last handed to [saveSort]. */
+    private var savedSort = settings.value.librarySortBy to settings.value.libraryOrder
 
     /** Server offset of the next page: raw rows fetched so far (decoded + skipped), not `items.size`. */
     private var nextStart = 0
@@ -123,17 +149,33 @@ class LibraryViewModel(
             settings
                 .map { Triple(it.serverUrl, it.apiKey, it.groupByTankoubon) }
                 .distinctUntilChanged()
-                .drop(1)
-                .collect { (_, _, groupTanks) ->
+                .collect { now ->
+                    val before = server
+                    server = now
+                    if (before == null) return@collect
                     // Another server (or grouping): saved views and their items belong to the old one.
                     backStack.clear()
-                    _state.update { it.copy(canGoBack = false, pendingScroll = null) }
                     favorites.reset()
                     tagStatsRequested = false
-                    _state.update { it.copy(query = it.query.copy(groupTanks = groupTanks), tagStats = emptyList()) }
+                    // Category ids and searches belong to the old server too; a grouping change keeps them.
+                    val newServer = before.first != now.first || before.second != now.second
+                    _state.update {
+                        val q = it.query.copy(groupTanks = now.third)
+                        it.copy(
+                            canGoBack = false,
+                            query = if (newServer) q.copy(filter = "", category = "") else q,
+                            searchText = if (newServer) "" else it.searchText,
+                            tagStats = emptyList(),
+                        )
+                    }
+                    scrollToTop()
+                    topOnArrival = true
                     refresh()
                     loadServerData()
                 }
+        }
+        viewModelScope.launch {
+            _state.map { it.query to it.searchText }.distinctUntilChanged().collect { (query, text) -> saveForRestart(query, text) }
         }
         viewModelScope.launch {
             favorites.state.collect { f ->
@@ -145,15 +187,23 @@ class LibraryViewModel(
     fun onSearchTextChange(text: String) = _state.update { it.copy(searchText = text) }
 
     fun submitSearch() {
-        val text = _state.value.searchText.trim().trimEnd(',').trim()
-        if (text.isNotEmpty()) viewModelScope.launch { runCatching { recordSearch(text) } }
+        val text = cleanSearch(_state.value.searchText)
+        record(text)
+        _state.update { it.copy(searchText = text) }
         setQuery(_state.value.query.copy(filter = text))
     }
 
-    /** The ✕ in the search box: not a navigation (Back still returns to the views before the search). */
+    private fun cleanSearch(text: String) = text.trim().trimEnd(',').trim()
+
+    private fun record(text: String) {
+        if (text.isNotEmpty()) viewModelScope.launch { runCatching { recordSearch(text) } }
+    }
+
+    /** The ✕ in the search box. Without a submitted search only the text goes; the list stays as it is. */
     fun clearSearch() {
         _state.update { it.copy(searchText = "") }
-        setQuery(_state.value.query.copy(filter = ""), push = false)
+        val query = _state.value.query
+        if (query.filter.isNotEmpty()) setQuery(query.copy(filter = ""))
     }
 
     /** Runs a recent search again. */
@@ -162,39 +212,69 @@ class LibraryViewModel(
         submitSearch()
     }
 
-    /** Back with an empty view stack: drop every filter and the search text, back to the plain library. */
+    /** Back with an empty view stack: drop every filter and the search text, back to the plain library. The sort stays. */
     fun clearAll() {
         _state.update { it.copy(searchText = "") }
-        setQuery(SearchQuery(groupTanks = settings.value.groupByTankoubon), push = false)
+        setQuery(unfiltered(), push = false)
     }
 
-    /** Search for a tag coming from another screen (e.g. tapping a tag chip in the detail view). */
-    fun searchTag(tag: String) {
-        _state.update { it.copy(searchText = tag) }
-        submitSearch()
+    /** The whole library in the current sort. */
+    private fun unfiltered(): SearchQuery = _state.value.query.let { q -> SearchQuery(sortBy = q.sortBy, order = q.order, groupTanks = q.groupTanks) }
+
+    /** The system Back in the library: half-typed text first, then the previous view, then the filters. */
+    fun back() {
+        val s = _state.value
+        when {
+            s.hasDraftText -> _state.update { it.copy(searchText = it.query.filter) }
+            goBack() -> Unit
+            else -> clearAll()
+        }
     }
 
     /** Applies a request made on another screen ([LibraryRequest]). */
     fun applyRequest(request: LibraryRequest) {
         when (request) {
-            is LibraryRequest.Search -> searchTag(request.text)
-            // Keeps the sort; a new-only change alone is not "navigational", so push explicitly.
-            LibraryRequest.NewOnly -> {
-                val q = _state.value.query
-                _state.update { it.copy(searchText = "") }
-                setQuery(SearchQuery(sortBy = q.sortBy, order = q.order, groupTanks = q.groupTanks, newOnly = true), push = true)
+            is LibraryRequest.Search -> {
+                val text = cleanSearch(request.text)
+                record(text)
+                open(unfiltered().copy(filter = text), request.originArchiveId)
             }
+            LibraryRequest.NewOnly -> open(unfiltered().copy(newOnly = true))
         }
     }
 
     /**
-     * Changes the query and reloads. A navigational change ([isNavigational]: search, category, favourites) first saves
-     * the current view so Back can restore it; adjustments (sort, rating, chips) do not.
+     * Opens [query] as a new view for another screen. Always fetched, never answered from the stack: the caller wants
+     * current results (just scanned files), and with [originArchiveId] Back must lead to that archive even when the
+     * results are the ones already shown.
+     */
+    private fun open(query: SearchQuery, originArchiveId: String? = null) {
+        if (query != _state.value.query || originArchiveId != null) pushCurrentView(originArchiveId)
+        _state.update { it.copy(query = query, searchText = query.filter) }
+        refresh()
+    }
+
+    /**
+     * Changes the query and reloads. A navigational change ([isNavigational]) first saves the current view so Back can
+     * restore it. Going back to the previous view's query (chip off again, category "전체", ✕) restores that view instead
+     * of stacking a copy of it.
      */
     fun setQuery(query: SearchQuery, push: Boolean = isNavigational(_state.value.query, query)) {
+        if (query != _state.value.query && backStack.lastOrNull()?.query == query) {
+            restorePreviousView()
+            return
+        }
         if (push && query != _state.value.query) pushCurrentView()
         _state.update { it.copy(query = query) }
+        persistSort()
         refresh()
+    }
+
+    private fun persistSort() {
+        val sort = _state.value.query.let { it.sortBy to it.order }
+        if (sort == savedSort) return
+        savedSort = sort
+        viewModelScope.launch { saveSort(sort.first, sort.second) }
     }
 
     /** Remembers the current scroll position (item index without the continue-reading header, -1 = the header; offset). */
@@ -207,11 +287,19 @@ class LibraryViewModel(
     fun scrollRestored() = _state.update { it.copy(pendingScroll = null) }
 
     /**
-     * Back: restores the previous view (query, search text, items, counts, scroll position) without a network request.
+     * Back: restores the previous view (query, search text, items, counts, scroll position) without a network request, and
+     * reopens the detail screen that view was left from ([reopenArchive]).
      * Returns false when there is none; the caller then clears the filters or leaves the app.
      */
     fun goBack(): Boolean {
-        val view = backStack.removeLastOrNull() ?: return false
+        val view = restorePreviousView() ?: return false
+        view.originArchiveId?.let { _reopenArchive.trySend(it) }
+        return true
+    }
+
+    private fun restorePreviousView(): LibraryView? {
+        val view = backStack.removeLastOrNull() ?: return null
+        topOnArrival = false
         loadJob?.cancel()
         moreJob?.cancel()
         nextStart = view.nextStart
@@ -235,11 +323,12 @@ class LibraryViewModel(
                 pendingScroll = view.firstVisibleIndex to view.firstVisibleOffset,
             )
         }
+        persistSort()
         if (!view.complete) refresh()
-        return true
+        return view
     }
 
-    private fun pushCurrentView() {
+    private fun pushCurrentView(originArchiveId: String? = null) {
         val s = _state.value
         // Memory: a saved view keeps only what is needed around its scroll position; the rest is paged in again after
         // Back (loadMore from nextStart = kept rows, a lower bound of the raw offset; duplicates are dropped by arcid).
@@ -259,14 +348,53 @@ class LibraryViewModel(
                 firstVisibleIndex = scrollIndex,
                 firstVisibleOffset = scrollOffset,
                 complete = !s.loading && !s.refreshing && s.error == null,
+                originArchiveId = originArchiveId,
             ),
         )
         while (backStack.size > MAX_BACK_STACK) backStack.removeAt(0) // not removeFirst(): NewApi on API < 35
-        // The new view starts at the very top (-1 = above the first item, i.e. the header when there is one).
-        // Otherwise the grid would keep the old index and show the middle of the new results.
+        // The new view starts at the very top. Otherwise the grid would keep the old index and show the middle of the new
+        // results; and once more when they arrive, because the grid follows the key of an item both lists contain.
+        _state.update { it.copy(canGoBack = true) }
+        scrollToTop()
+        topOnArrival = true
+    }
+
+    /** Asks the screen to scroll once to the very top (-1 = above the first item, i.e. the header when there is one). */
+    private fun scrollToTop() {
         scrollIndex = -1
         scrollOffset = 0
-        _state.update { it.copy(canGoBack = true, restoreToken = it.restoreToken + 1, pendingScroll = -1 to 0) }
+        _state.update { it.copy(restoreToken = it.restoreToken + 1, pendingScroll = -1 to 0) }
+    }
+
+    // ------------------------------------------------------------------ process restart
+
+    /** The first query: the one shown when the system killed the process, else the whole library in the saved sort. */
+    private fun initialState(): UiState {
+        val s = settings.value
+        val query = SearchQuery(
+            filter = saved[KEY_FILTER] ?: "",
+            category = saved[KEY_CATEGORY] ?: "",
+            sortBy = saved[KEY_SORT] ?: s.librarySortBy,
+            order = saved[KEY_ORDER] ?: s.libraryOrder,
+            newOnly = saved[KEY_NEW] ?: false,
+            untaggedOnly = saved[KEY_UNTAGGED] ?: false,
+            hideCompleted = saved[KEY_HIDE_COMPLETED] ?: false,
+            groupTanks = s.groupByTankoubon,
+            minRating = saved[KEY_MIN_RATING] ?: 0,
+        )
+        return UiState(query = query, searchText = saved[KEY_TEXT] ?: query.filter)
+    }
+
+    private fun saveForRestart(query: SearchQuery, searchText: String) {
+        saved[KEY_FILTER] = query.filter
+        saved[KEY_CATEGORY] = query.category
+        saved[KEY_SORT] = query.sortBy
+        saved[KEY_ORDER] = query.order
+        saved[KEY_NEW] = query.newOnly
+        saved[KEY_UNTAGGED] = query.untaggedOnly
+        saved[KEY_HIDE_COMPLETED] = query.hideCompleted
+        saved[KEY_MIN_RATING] = query.minRating
+        saved[KEY_TEXT] = searchText
     }
 
     /** Number of saved views (tests). */
@@ -313,6 +441,10 @@ class LibraryViewModel(
                         error = null,
                         endReached = page.fetched == 0 || query.hasRatingFilter || nextStart >= page.filtered,
                     )
+                }
+                if (topOnArrival) {
+                    topOnArrival = false
+                    scrollToTop()
                 }
             } catch (e: CancellationException) {
                 throw e // a newer refresh replaced this one: not an error
@@ -386,12 +518,21 @@ class LibraryViewModel(
         /** Items a saved view keeps beyond its first visible one ([pushCurrentView]). */
         const val KEEP_AFTER_SCROLL = 200
 
+        private const val KEY_FILTER = "library_filter"
+        private const val KEY_CATEGORY = "library_category"
+        private const val KEY_SORT = "library_sort"
+        private const val KEY_ORDER = "library_order"
+        private const val KEY_NEW = "library_new_only"
+        private const val KEY_UNTAGGED = "library_untagged_only"
+        private const val KEY_HIDE_COMPLETED = "library_hide_completed"
+        private const val KEY_MIN_RATING = "library_min_rating"
+        private const val KEY_TEXT = "library_search_text"
+
         /**
-         * True when going from [old] to [new] is a "move" to another result set that Back should undo: a different search,
-         * category or favourites view. Sort order, view mode, the rating minimum and the NEW / untagged / hide-completed chips
-         * adjust the same set and are undone by tapping them again. Keep every such rule here.
+         * True when going from [old] to [new] shows another list that Back should undo: search, category / favourites, the
+         * NEW / untagged / hide-completed chips, the rating minimum, the sort. Not the tankoubon grouping (a setting) nor the
+         * list / grid view (not part of the query). Keep every such rule here.
          */
-        fun isNavigational(old: SearchQuery, new: SearchQuery): Boolean =
-            old.filter != new.filter || old.category != new.category
+        fun isNavigational(old: SearchQuery, new: SearchQuery): Boolean = old.copy(groupTanks = new.groupTanks) != new
     }
 }

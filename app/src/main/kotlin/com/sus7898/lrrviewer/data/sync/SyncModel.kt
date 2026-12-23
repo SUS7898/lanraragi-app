@@ -12,7 +12,7 @@ import kotlinx.serialization.Serializable
 
 /**
  * The settings that travel between devices. Deliberately excluded: server URL and API key (secret; a phone
- * may use the LAN address and a tablet the HTTPS one — which is also why "allow plain HTTP" stays per device), cache size, grid width, list/grid view and brightness
+ * may use the LAN address and a tablet the HTTPS one — which is also why "allow plain HTTP" stays per device), cache size, grid width, list/grid view, library sort and brightness
  * (per device), app lock / hide-in-recents (security, per device), update/sync bookkeeping.
  */
 @Serializable

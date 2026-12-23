@@ -38,6 +38,10 @@ enum class ColorFilterMode(val label: String) {
 /** Value of [AppSettings.readerBrightness] meaning "follow the system brightness". */
 const val BRIGHTNESS_SYSTEM = -1
 
+/** Library sort before the user picks one: newest first. */
+const val DEFAULT_LIBRARY_SORT = "date_added"
+const val DEFAULT_LIBRARY_ORDER = "desc"
+
 /** How many recent library searches are kept. */
 const val MAX_RECENT_SEARCHES = 10
 
@@ -81,6 +85,9 @@ data class AppSettings(
     val autoScrollSpeed: Int = 3,
     /** Library as a list (thumbnail + details per row) instead of the cover grid. Per device. */
     val libraryListView: Boolean = false,
+    /** Last library sort (`SearchQuery.sortBy` / `order`), used at start-up. Per device, not synced. */
+    val librarySortBy: String = DEFAULT_LIBRARY_SORT,
+    val libraryOrder: String = DEFAULT_LIBRARY_ORDER,
     /** Ask for fingerprint / face / screen lock when the app is opened. Per device, never synced. */
     val appLock: Boolean = false,
     /** Seconds the app may stay in the background before it locks again (0 = immediately). */

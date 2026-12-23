@@ -21,8 +21,11 @@
 3. **미제출 검색 글자**: `searchText != query.filter`인 상태에서 뒤로 가기 → 글자만 `query.filter`로 되돌리고 포커스 해제, **재조회·pop 없음**(이 처리가 pop보다 먼저). ✕(clearSearch)는 `query.filter`가 비어 있으면 글자만 지우고 재조회하지 않는다.
    `hasActiveFilters`(재조회 판단)에는 제출된 쿼리만 쓰고, 뒤로 가기 가로채기 조건에는 `searchText != query.filter`를 따로 OR.
 4. **정렬 유지**: `clearAll()`은 `sortBy/order`를 보존. 정렬은 기기별 설정으로 저장(`AppSettings.librarySortBy`, `libraryOrder`; **SyncedSettings에 넣지 않음** — 기기별 값). 앱 시작 시 이 값으로 초기 쿼리 구성. `SettingsRepository` 키 추가.
-5. **새 보기는 맨 위에서**: push로 만든 새 쿼리의 첫 페이지가 도착한 시점에 `scrollToTopToken`을 올려 화면이 `scrollToItem(0)`을 한 번 더 수행(옛 목록의 key를 따라가 중간에서 시작하는 것 방지).
-6. **상세의 태그 탭 → 뒤로 = 보던 상세**: `LibraryRequest.Search(text, originArchiveId: String? = null)`. push되는 `LibraryView`에 `originArchiveId` 저장. `goBack()`이 그 보기를 pop하면 서재 자리를 복원한 뒤 일회성 이벤트 `reopenArchive(id)`를 내보내고 화면이 `onOpenArchive(id)` 호출(상세의 스크롤은 맨 위여도 됨).
+   변경 이유(구현): ✕로 ②에 걸리지 않으면(검색 뒤 정렬을 바꾼 경우 등) 일반 규칙대로 push한다 — "어느 것을 바꿔도 직전 자리로"를 지키려면 예외가 없어야 한다.
+   다른 화면에서 온 요청(태그 검색·신규 보기)은 ②를 적용하지 않고 항상 새로 조회한다 — 방금 스캔한 작품이 옛 목록에 가려지거나, 뒤로 가기가 출발한 상세를 잃는다.
+5. **새 보기는 맨 위에서**: push로 만든 새 쿼리의 첫 페이지가 도착한 시점에 맨 위 스크롤을 한 번 더 요청한다(옛 목록의 key를 따라가 중간에서 시작하는 것 방지).
+   변경 이유(구현): 별도 `scrollToTopToken` 대신 이미 소비 처리(`scrollRestored`)가 있는 `restoreToken`/`pendingScroll`을 다시 쓴다 — 소비되지 않는 토큰은 탭을 오갈 때마다 맨 위로 튄다.
+6. **상세의 태그 탭 → 뒤로 = 보던 상세**: `LibraryRequest.Search(text, originArchiveId: String? = null)`. push되는 `LibraryView`에 `originArchiveId` 저장. `goBack()`이 그 보기를 pop하면 서재 자리를 복원한 뒤 일회성 이벤트 `reopenArchive(id)`를 내보내고 화면이 `onOpenArchive(id)` 호출(상세의 스크롤은 맨 위여도 됨). ②의 복원(✕ 등)은 상세를 열지 않는다.
    함께(F9): 다른 화면에서 온 태그 검색은 category·newOnly·untaggedOnly·hideCompleted·minRating을 초기화하고 정렬만 유지(`NewOnly`와 같은 방식, 이전 보기는 push되어 있으므로 안전).
 7. **프로세스 종료 대비(최소)**: 현재 `query`와 `searchText`를 `SavedStateHandle`에 저장·복원(`viewModel { LibraryViewModel(..., createSavedStateHandle()) }`). 스택과 2페이지 이후 스크롤 복원은 하지 않는다(알려진 한계로 문서화).
 8. 서버 주소/키 변경 시: 스택 비움(기존) + 쿼리의 category/filter 초기화 + 맨 위.

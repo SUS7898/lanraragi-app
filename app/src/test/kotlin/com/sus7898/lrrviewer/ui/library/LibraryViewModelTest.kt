@@ -1,5 +1,6 @@
 package com.sus7898.lrrviewer.ui.library
 
+import androidx.lifecycle.SavedStateHandle
 import com.sus7898.lrrviewer.MainDispatcherRule
 import com.sus7898.lrrviewer.data.AppSettings
 import com.sus7898.lrrviewer.data.FakeReadingProgressDao
@@ -11,6 +12,7 @@ import com.sus7898.lrrviewer.data.api.SearchQuery
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -18,6 +20,7 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -32,6 +35,9 @@ class LibraryViewModelTest {
     private lateinit var api: LrrApi
     private lateinit var settings: MutableStateFlow<AppSettings>
     private val searchStarts = java.util.Collections.synchronizedList(mutableListOf<String>())
+    /** Full query strings of the searches. */
+    private val searchUrls = java.util.Collections.synchronizedList(mutableListOf<okhttp3.HttpUrl>())
+    private val savedSorts = mutableListOf<Pair<String, String>>()
     private val searchFilters = java.util.Collections.synchronizedList(mutableListOf<String>())
 
     @Before
@@ -47,6 +53,7 @@ class LibraryViewModelTest {
                         val category = url.queryParameter("category").orEmpty()
                         searchStarts += start
                         searchFilters += filter
+                        searchUrls += url
                         if (filter == "big") {
                             // 600 results, 300 per page.
                             val from = start.toInt()
@@ -76,8 +83,16 @@ class LibraryViewModelTest {
         api = LrrApi(OkHttpClient.Builder().addInterceptor(LrrAuthInterceptor(settings)).build(), settings)
     }
 
-    private fun newVm() =
-        main.track(LibraryViewModel(api, settings, FavoritesRepository(api, settings), ReadingProgressRepository(FakeReadingProgressDao())))
+    private fun newVm(saved: SavedStateHandle = SavedStateHandle()) = main.track(
+        LibraryViewModel(
+            api = api,
+            settings = settings,
+            favorites = FavoritesRepository(api, settings),
+            progress = ReadingProgressRepository(FakeReadingProgressDao()),
+            saveSort = { sortBy, order -> savedSorts += sortBy to order },
+            saved = saved,
+        ),
+    )
 
     @After
     fun tearDown() {
@@ -99,15 +114,16 @@ class LibraryViewModelTest {
     }
 
     @Test
-    fun `clearAll resets search text and every filter`() = main.runTest {
+    fun `clearAll resets search text and every filter but keeps the sort`() = main.runTest {
         val vm = newVm()
         withTimeout(10_000) { vm.state.first { !it.loading } }
         vm.onSearchTextChange("artist:foo")
-        vm.setQuery(vm.state.value.query.copy(newOnly = true, minRating = 3))
+        vm.setQuery(vm.state.value.query.copy(newOnly = true, minRating = 3, sortBy = "title", order = "asc"))
         assertTrue(vm.state.value.hasActiveFilters)
         vm.clearAll()
         assertTrue(!vm.state.value.hasActiveFilters)
         assertEquals("", vm.state.value.searchText)
+        assertEquals(SearchQuery(sortBy = "title", order = "asc"), vm.state.value.query)
     }
 
     // ------------------------------------------------------------------ view stack (docs/design/2026-12-library-back-stack.md)
@@ -157,14 +173,22 @@ class LibraryViewModelTest {
     }
 
     @Test
-    fun `changing the sort order does not push`() = main.runTest {
+    fun `sort and rating changes push, and Back undoes them one by one`() = main.runTest {
         val vm = newVm()
         loaded(vm, "a")
         vm.setQuery(vm.state.value.query.copy(sortBy = "title"))
         vm.setQuery(vm.state.value.query.copy(order = "asc"))
         vm.setMinRating(3)
-        assertEquals(0, vm.backStackSize)
+        assertEquals(3, vm.backStackSize)
+        vm.back()
+        assertEquals(SearchQuery(sortBy = "title", order = "asc"), vm.state.value.query)
+        vm.back()
+        vm.back()
+        assertEquals(SearchQuery(), vm.state.value.query)
         assertTrue(!vm.state.value.canGoBack)
+        // The sort shown last is the one kept for the next start.
+        assertEquals("date_added" to "desc", savedSorts.last())
+        assertEquals("title" to "desc", savedSorts.first())
     }
 
     @Test
@@ -206,7 +230,7 @@ class LibraryViewModelTest {
     }
 
     @Test
-    fun `category change pushes, clearing the search box does not`() = main.runTest {
+    fun `clearing the search box returns to the view before the search`() = main.runTest {
         val vm = newVm()
         loaded(vm, "a")
         vm.setQuery(vm.state.value.query.copy(category = "SET_1"))
@@ -215,9 +239,11 @@ class LibraryViewModelTest {
         vm.onSearchTextChange("y")
         vm.submitSearch()
         loaded(vm, "r-y")
+        val requests = searchStarts.size
         vm.clearSearch()
-        loaded(vm, "r-SET_1")
-        assertEquals(2, vm.backStackSize)
+        assertEquals("r-SET_1", vm.state.value.items.first().arcid)
+        assertEquals(1, vm.backStackSize)
+        assertEquals(requests, searchStarts.size)
     }
 
     @Test
@@ -226,12 +252,12 @@ class LibraryViewModelTest {
         val cases = listOf(
             q.copy(filter = "x") to true,
             q.copy(category = "SET_1") to true,
-            q.copy(sortBy = "title") to false,
-            q.copy(order = "asc") to false,
-            q.copy(minRating = 4) to false,
-            q.copy(newOnly = true) to false,
-            q.copy(untaggedOnly = true) to false,
-            q.copy(hideCompleted = true) to false,
+            q.copy(sortBy = "title") to true,
+            q.copy(order = "asc") to true,
+            q.copy(minRating = 4) to true,
+            q.copy(newOnly = true) to true,
+            q.copy(untaggedOnly = true) to true,
+            q.copy(hideCompleted = true) to true,
             q.copy(groupTanks = false) to false,
             q to false,
         )
@@ -253,7 +279,7 @@ class LibraryViewModelTest {
         assertEquals("", q.filter)
         assertEquals("title", q.sortBy)
         assertEquals("", vm.state.value.searchText)
-        assertEquals(2, vm.backStackSize)
+        assertEquals(3, vm.backStackSize) // plain, sorted, search
         assertTrue(vm.goBack())
         assertEquals("x", vm.state.value.query.filter)
         assertTrue(!vm.state.value.query.newOnly)
@@ -299,6 +325,10 @@ class LibraryViewModelTest {
         assertTrue(vm.state.value.canGoBack)
         settings.value = settings.value.copy(apiKey = "another")
         withTimeout(10_000) { vm.state.first { !it.canGoBack } }
+        // The old server's search is gone too, and the new list starts at the top.
+        assertEquals("", vm.state.value.query.filter)
+        assertEquals("", vm.state.value.searchText)
+        assertEquals(-1 to 0, vm.state.value.pendingScroll)
         assertEquals(0, vm.backStackSize)
         assertTrue(!vm.goBack())
     }
@@ -322,5 +352,178 @@ class LibraryViewModelTest {
         withTimeout(10_000) { vm.state.first { it.items.size == 510 } }
         assertTrue("210" in searchStarts)
         assertEquals(510, vm.state.value.items.map { it.arcid }.distinct().size)
+    }
+
+    // ------------------------------------------------------------------ bundle A2 (docs/design/2026-12-bundle-a.md)
+
+    @Test
+    fun `turning a chip on and off again restores the first view without a request`() = main.runTest {
+        val vm = newVm()
+        loaded(vm, "a")
+        vm.loadMore()
+        withTimeout(10_000) { vm.state.first { it.items.size == 4 } }
+        vm.snapshotScroll(3, 7)
+        val q = vm.state.value.query
+        vm.setQuery(q.copy(hideCompleted = true))
+        loaded(vm, "a")
+        assertEquals(1, vm.backStackSize)
+        val requests = searchStarts.size
+        vm.setQuery(q)
+        val s = vm.state.value
+        assertEquals(listOf("a", "b", "c", "d"), s.items.map { it.arcid })
+        assertEquals(3 to 7, s.pendingScroll)
+        assertEquals(0, vm.backStackSize)
+        assertEquals(requests, searchStarts.size)
+    }
+
+    @Test
+    fun `category back to all restores the library view`() = main.runTest {
+        val vm = newVm()
+        loaded(vm, "a")
+        vm.snapshotScroll(1, 5)
+        vm.setQuery(vm.state.value.query.copy(category = "SET_1"))
+        loaded(vm, "r-SET_1")
+        val requests = searchStarts.size
+        vm.setQuery(vm.state.value.query.copy(category = ""))
+        assertEquals("a", vm.state.value.items.first().arcid)
+        assertEquals(1 to 5, vm.state.value.pendingScroll)
+        assertTrue(!vm.state.value.canGoBack)
+        assertEquals(requests, searchStarts.size)
+    }
+
+    @Test
+    fun `Back drops half-typed text first, without a request or a pop`() = main.runTest {
+        val vm = newVm()
+        loaded(vm, "a")
+        vm.onSearchTextChange("x")
+        vm.submitSearch()
+        loaded(vm, "r-x")
+        val requests = searchStarts.size
+        vm.onSearchTextChange("x and mor")
+        assertTrue(vm.state.value.hasDraftText)
+        vm.back()
+        assertEquals("x", vm.state.value.searchText)
+        assertEquals("x", vm.state.value.query.filter)
+        assertEquals(1, vm.backStackSize)
+        assertEquals(requests, searchStarts.size)
+        vm.back()
+        assertEquals("a", vm.state.value.items.first().arcid)
+        assertEquals("", vm.state.value.searchText)
+    }
+
+    @Test
+    fun `clearing text that was never submitted does not reload`() = main.runTest {
+        val vm = newVm()
+        loaded(vm, "a")
+        val requests = searchStarts.size
+        vm.onSearchTextChange("half")
+        assertTrue(!vm.state.value.hasActiveFilters)
+        vm.clearSearch()
+        assertEquals("", vm.state.value.searchText)
+        assertTrue(!vm.state.value.loading && !vm.state.value.refreshing)
+        assertEquals(requests, searchStarts.size)
+    }
+
+    @Test
+    fun `a submitted search leaves no draft even when it was trimmed`() = main.runTest {
+        val vm = newVm()
+        loaded(vm, "a")
+        vm.onSearchTextChange(" x , ")
+        vm.submitSearch()
+        assertEquals("x", vm.state.value.searchText)
+        assertTrue(!vm.state.value.hasDraftText)
+    }
+
+    @Test
+    fun `a new view scrolls to the top again when its first page arrives`() = main.runTest {
+        val vm = newVm()
+        loaded(vm, "a")
+        vm.snapshotScroll(30, 0)
+        vm.setQuery(vm.state.value.query.copy(sortBy = "title"))
+        assertEquals(-1 to 0, vm.state.value.pendingScroll)
+        vm.scrollRestored() // the screen scrolled the old list, whose keys the grid may follow
+        val token = vm.state.value.restoreToken
+        withTimeout(10_000) { vm.state.first { it.restoreToken > token } }
+        assertEquals(-1 to 0, vm.state.value.pendingScroll)
+        vm.scrollRestored()
+        // An ordinary refresh leaves the position alone.
+        vm.refresh()
+        withTimeout(10_000) { vm.state.first { !it.refreshing } }
+        assertNull(vm.state.value.pendingScroll)
+    }
+
+    private suspend fun reopened(vm: LibraryViewModel) = withTimeoutOrNull(200) { vm.reopenArchive.first() }
+
+    @Test
+    fun `Back from a tag tapped in the detail screen reopens that archive once`() = main.runTest {
+        val vm = newVm()
+        loaded(vm, "a")
+        vm.applyRequest(LibraryRequest.Search("artist:bar", originArchiveId = "a"))
+        loaded(vm, "r-artist:bar")
+        // The same tag from the detail of one of its results: same list, but Back still leads to that detail.
+        vm.applyRequest(LibraryRequest.Search("artist:bar", originArchiveId = "r-artist:bar"))
+        loaded(vm, "r-artist:bar")
+        vm.back()
+        assertEquals("r-artist:bar", reopened(vm))
+        assertEquals("artist:bar", vm.state.value.query.filter)
+        vm.back()
+        assertEquals("a", reopened(vm))
+        assertEquals("a", vm.state.value.items.first().arcid)
+        assertNull(reopened(vm))
+    }
+
+    @Test
+    fun `clearing a tag search with the X does not reopen the detail`() = main.runTest {
+        val vm = newVm()
+        loaded(vm, "a")
+        vm.applyRequest(LibraryRequest.Search("artist:bar", originArchiveId = "a"))
+        loaded(vm, "r-artist:bar")
+        vm.clearSearch()
+        assertEquals("a", vm.state.value.items.first().arcid)
+        assertNull(reopened(vm))
+    }
+
+    @Test
+    fun `a tag search from another screen resets the filters and keeps the sort`() = main.runTest {
+        val vm = newVm()
+        loaded(vm, "a")
+        val filtered = SearchQuery(
+            category = "SET_1", sortBy = "title", order = "asc", newOnly = true, untaggedOnly = true, hideCompleted = true, minRating = 4,
+        )
+        vm.setQuery(filtered)
+        vm.applyRequest(LibraryRequest.Search("artist:bar", originArchiveId = "a"))
+        assertEquals(SearchQuery(filter = "artist:bar", sortBy = "title", order = "asc"), vm.state.value.query)
+        vm.back()
+        assertEquals(filtered, vm.state.value.query)
+    }
+
+    @Test
+    fun `the saved sort is used at start and a sort change is saved`() = main.runTest {
+        settings.value = settings.value.copy(librarySortBy = "title", libraryOrder = "asc")
+        val vm = newVm()
+        loaded(vm, "a")
+        assertEquals("title", searchUrls.first().queryParameter("sortby"))
+        assertEquals("asc", searchUrls.first().queryParameter("order"))
+        assertTrue(savedSorts.isEmpty())
+        vm.setQuery(vm.state.value.query.copy(sortBy = "lastread"))
+        assertEquals(listOf("lastread" to "asc"), savedSorts.toList())
+    }
+
+    @Test
+    fun `query and search text survive a process restart, the view stack does not`() = main.runTest {
+        val saved = SavedStateHandle()
+        val vm = newVm(saved)
+        loaded(vm, "a")
+        val query = SearchQuery(filter = "x", category = "SET_1", sortBy = "title", order = "asc", hideCompleted = true, minRating = 2)
+        vm.setQuery(query)
+        vm.onSearchTextChange("x half")
+
+        val restored = newVm(SavedStateHandle(saved.keys().associateWith { saved.get<Any?>(it) }))
+        assertEquals(query, restored.state.value.query)
+        assertEquals("x half", restored.state.value.searchText)
+        assertTrue(!restored.state.value.canGoBack)
+        restored.back() // the half-typed text
+        restored.back() // no saved view: the filters
+        assertEquals(SearchQuery(sortBy = "title", order = "asc"), restored.state.value.query)
     }
 }

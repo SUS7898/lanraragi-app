@@ -44,6 +44,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import com.sus7898.lrrviewer.AppGraph
@@ -66,7 +67,15 @@ fun LibraryScreen(
     onOpenServerScan: () -> Unit = {},
 ) {
     val vm: LibraryViewModel = viewModel {
-        LibraryViewModel(graph.api, graph.settingsState, graph.favorites, graph.progress, graph.settings::recordSearch)
+        LibraryViewModel(
+            api = graph.api,
+            settings = graph.settingsState,
+            favorites = graph.favorites,
+            progress = graph.progress,
+            recordSearch = graph.settings::recordSearch,
+            saveSort = { sortBy, order -> graph.settings.edit { it.copy(librarySortBy = sortBy, libraryOrder = order) } },
+            saved = createSavedStateHandle(),
+        )
     }
     val state by vm.state.collectAsStateWithLifecycle()
     val settings by graph.settingsState.collectAsStateWithLifecycle()
@@ -91,12 +100,16 @@ fun LibraryScreen(
     val showContinueReading = settings.showContinueReading && !state.hasActiveFilters && continueReading.isNotEmpty()
     val headerCount by rememberUpdatedState(if (showContinueReading) 1 else 0)
 
-    // Back = the previous library view first (before a search / tag / category change), then clear the filters;
-    // only an unfiltered library with no saved view lets Back leave the app.
-    BackHandler(enabled = state.canGoBack || state.hasActiveFilters) {
+    // Back = half-typed search text first, then the previous library view (before a search, tag, category, filter or sort
+    // change), then clear the filters; only an unfiltered library with no saved view lets Back leave the app.
+    BackHandler(enabled = state.hasDraftText || state.canGoBack || state.hasActiveFilters) {
         focusManager.clearFocus() // no keyboard popping up for a restored search text
-        if (!vm.goBack()) vm.clearAll()
+        vm.back()
     }
+
+    // Back from the results of a tag tapped in the detail screen: that detail again, on top of the restored library.
+    val openArchive by rememberUpdatedState(onOpenArchive)
+    LaunchedEffect(vm) { vm.reopenArchive.collect { openArchive(it) } }
 
     LaunchedEffect(gridState) {
         snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
