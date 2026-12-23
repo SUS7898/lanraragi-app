@@ -2,6 +2,7 @@ package com.sus7898.lrrviewer.ui.library
 
 import androidx.lifecycle.SavedStateHandle
 import com.sus7898.lrrviewer.MainDispatcherRule
+import com.sus7898.lrrviewer.copyForRestore
 import com.sus7898.lrrviewer.data.AppSettings
 import com.sus7898.lrrviewer.data.FakeReadingProgressDao
 import com.sus7898.lrrviewer.data.FavoritesRepository
@@ -9,6 +10,7 @@ import com.sus7898.lrrviewer.data.ReadingProgressRepository
 import com.sus7898.lrrviewer.data.api.LrrApi
 import com.sus7898.lrrviewer.data.api.LrrAuthInterceptor
 import com.sus7898.lrrviewer.data.api.SearchQuery
+import com.sus7898.lrrviewer.routeArgumentNames
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
@@ -517,8 +519,9 @@ class LibraryViewModelTest {
         val query = SearchQuery(filter = "x", category = "SET_1", sortBy = "title", order = "asc", hideCompleted = true, minRating = 2)
         vm.setQuery(query)
         vm.onSearchTextChange("x half")
+        assertEquals(emptySet<String>(), saved.keys() intersect routeArgumentNames) // navigation owns those (K-12)
 
-        val restored = newVm(SavedStateHandle(saved.keys().associateWith { saved.get<Any?>(it) }))
+        val restored = newVm(saved.copyForRestore())
         assertEquals(query, restored.state.value.query)
         assertEquals("x half", restored.state.value.searchText)
         assertTrue(!restored.state.value.canGoBack)

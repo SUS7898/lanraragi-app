@@ -53,6 +53,7 @@
 - [ ] **v0.1.11 태그 보류**: 종합 검토(2026-12-23, `docs/design/2026-12-review-v0.1.11.md`)의 결함은 묶음 A로 고쳤다(아래). 남은 조건: 로컬 smoke + §9k 실기기·실서버 확인
 - [x] **묶음 A**(`docs/design/2026-12-bundle-a.md`): 간헐 테스트 실패 수정(c753cb7) · 길게=상세/⋮=메뉴(fbfb8c3) · 보기 스택 확장·정렬 저장(1b94bab) · 진행률 되감기 F1·F2(8a6f888) ·
       "새 파일 찾기" 스캔 개편·서재 칩/배너(821844d) · TOC 크래시·동기화 파일 userinfo·mobsfscan 오탐 등록(7b15367) — 단위 테스트 133 → 169개, Lint 0 errors
+      · 출시 전 검토에서 찾은 BLOCKER 수정: "이어 읽기"가 1쪽에서 열리고 서버 진행률을 내리던 `SavedStateHandle` 키 충돌(TROUBLESHOOTING §K-12)
 - [x] **묶음 R**(릴리스 CI 강화): 액션 SHA 고정, 릴리스 3잡 분리, `vX.Y.Z` 태그만, `dry_run`, CodeQL v4, 스캔 실패 은폐 제거 — TROUBLESHOOTING §L
 - [ ] 사용자: 다음 태그 전에 GitHub 설정(TROUBLESHOOTING §L-5: Environment `release`·비밀 이동·태그 ruleset·불변 릴리스·2FA·키 백업)
   - [x] 서버 스캔·정리 화면(`ServerScanController`/`ServerScanScreen`/`ServerScanRoute`): 재스캔·태깅(앱이 결과 저장)·썸네일·검색 캐시, `LibraryRequest.NewOnly`, 모의 서버·`smoke_scan.py` (단위 테스트 +12) — 실서버·에뮬레이터 미확인
@@ -129,3 +130,4 @@
 | 2026-12-23 | 묶음 A0: CI 51461155929 + Security Scan 51461155962(커밋 c753cb7) | ✅ |
 | 2026-12-23 | 묶음 A1~A3: CI 51462456769 + Security Scan 51462456754(커밋 8a6f888) | ✅ |
 | 2026-12-23 | 묶음 A4·A5: CI 51463582675 + Security Scan 51463582681(커밋 7b15367) | CI ✅(단위 테스트 169개). Security ❌ CodeQL만 — Gradle이 KSP 플러그인을 내려받지 못함(같은 커밋의 CI는 받음, 코드와 무관) → 다음 커밋에서 재확인 |
+| 2026-12-23 | 묶음 A 문서: CI 51464975462 + Security Scan 51464975480(커밋 ec3b021) | ✅ |

@@ -32,8 +32,10 @@
 - 테스트(`LibraryViewModelTest`): `isNavigational` 표 갱신(칩·평점·정렬 true), 칩 켜기→끄기가 원래 항목·스크롤로 복귀(네트워크 0), 카테고리→'전체' 복귀, 미제출 글자 뒤로(요청 수 불변), `clearAll` 후 정렬 유지, origin 있는 검색 pop → `reopenArchive` 1회, SavedStateHandle 복원, 외부 태그 검색이 필터 초기화+정렬 유지.
 
 ## A3. 진행률 되감기
-- **F1** `ReaderViewModel`: 첫 로드에서만 `requestedPage`를 쓴다. 이미 한 번 로드된 뒤의 `load()`(새로고침 버튼, 재시도)는 **현재 쪽**에서 시작. 현재 쪽을 `SavedStateHandle("page")`에 반영하고, 프로세스 복원으로 다시 만들어지면 저장된 쪽이 `requestedPage`보다 우선. (속성은 전부 `init` 위에 — §I-1.)
+- **F1** `ReaderViewModel`: 첫 로드에서만 `requestedPage`를 쓴다. 이미 한 번 로드된 뒤의 `load()`(새로고침 버튼, 재시도)는 **현재 쪽**에서 시작. 현재 쪽을 `SavedStateHandle`의 `reader_current_page`에 반영하고, 프로세스 복원으로 다시 만들어지면 저장된 쪽이 `requestedPage`보다 우선. (속성은 전부 `init` 위에 — §I-1.)
+  변경 이유: 처음 지시한 키 `"page"`가 틀렸다 — `ReaderRoute(id, page)`의 인자가 같은 이름으로 핸들에 이미 들어 있어 `-1`을 복원된 쪽으로 읽는다(TROUBLESHOOTING §K-12).
 - **F2** 이어 읽기 줄·기록 탭의 열기: 미완독이면 `onOpenReader(arcid, -1)`(리더가 로컬·서버 중 큰 값 선택), 완독이면 0(기존). 빠른 메뉴의 "처음부터 읽기"는 0 유지.
+  결정(출시 전 검토): `-1`인데 로컬은 미완독, 서버만 완독이면 **마지막 쪽**에서 연다(0에서 시작하면 서버 완독이 1로 내려간다). 0부터 다시 읽는 것은 로컬이 완독이거나 로컬 기록이 없고 서버가 완독일 때만.
 - 테스트: 새로고침 후 시작 쪽 = 현재 쪽이고 서버 `PUT progress`가 옛 쪽으로 나가지 않음, SavedStateHandle 복원, `-1`일 때 서버 진행률이 더 크면 그 쪽에서 시작. `ReaderViewModelInitTest`(생성자 실행) 유지.
 
 ## A4. 서재 스캔 요청 개편

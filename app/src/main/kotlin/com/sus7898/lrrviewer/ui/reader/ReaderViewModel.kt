@@ -124,7 +124,7 @@ class ReaderViewModel(
                 if (pages.isEmpty()) {
                     throw LrrException.HttpError(200, "이 아카이브에서 이미지를 찾지 못했습니다. 서버에서 파일을 확인하거나 '서버 재추출'을 시도하세요.")
                 }
-                val start = resolveStartPage(pages.size, local?.page ?: -1)
+                val start = resolveStartPage(pages.size, local?.page)
                 prefetched.clear()
                 sizeRequests.clear()
                 _state.update {
@@ -171,7 +171,7 @@ class ReaderViewModel(
         return deps.api.files(arcId)
     }
 
-    private fun resolveStartPage(count: Int, localPage: Int): Int {
+    private fun resolveStartPage(count: Int, localPage: Int?): Int {
         if (count <= 0) return 0
         // The requested page is where this reader was opened, not where it is now: using it again would show an old page
         // and save it over the newer progress 0.7 s later.
@@ -179,8 +179,13 @@ class ReaderViewModel(
         if (current != null) return current.coerceIn(0, count - 1)
         if (requestedPage >= 0) return requestedPage.coerceIn(0, count - 1)
         val server = (archive?.progress ?: 0) - 1
-        val page = maxOf(localPage, server, 0)
-        return if (page >= count - 1) 0 else page
+        val last = count - 1
+        return when {
+            localPage == null -> if (server >= last) 0 else maxOf(server, 0) // finished elsewhere: read again
+            localPage >= last -> 0 // finished here: read again
+            // Finished on another device only: the last page. Page 0 would pull the finished book back to page 1 on the server.
+            else -> maxOf(localPage, server, 0).coerceAtMost(last)
+        }
     }
 
     fun effectiveReadingMode(settings: AppSettings): ReadingMode = _state.value.readingModeOverride ?: settings.readingMode
@@ -340,7 +345,11 @@ class ReaderViewModel(
     }
 
     companion object {
-        private const val KEY_PAGE = "page"
+        /**
+         * Not "page": navigation seeds the handle with the arguments of `ReaderRoute(id, page)`, so a new reader would find its
+         * own route argument there and take it for a restored page (TROUBLESHOOTING K-12).
+         */
+        private const val KEY_PAGE = "reader_current_page"
 
         /** The entry after [current] in [queue], skipping tankoubons; null when absent or [current] is not queued. */
         fun nextArchiveIn(queue: List<String>, current: String): String? {
