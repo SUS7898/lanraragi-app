@@ -50,6 +50,7 @@
 - [x] v0.1.10: 웹툰 점프가 대상 쪽 크기를 먼저 읽고 스크롤(§I-15), `webtoon` 시험이 크기 캐시를 비우고 시작
 - [x] v0.1.10 릴리스 게시 (Release run 47053002433)
 - [ ] v0.1.11 후보(설계 2026-12-16, `docs/design/`): 이어 읽기·기록 길게 누르기 빠른 메뉴 / 서버 스캔·정리 화면 / 서재 뒤로 가기 보기 스택 — 구현·검토는 Opus 하위 에이전트, 릴리스 태그는 사용자가 로컬 smoke 후
+- [ ] **v0.1.11 태그 보류**: 종합 검토(2026-12-23, `docs/design/2026-12-review-v0.1.11.md`)에서 세 증상이 일부만 해결됨·진행률 되감기 2건·스캔 기본 동작 오류 확인 → 묶음 A 구현 후 태그. 릴리스 CI 강화(묶음 R)는 다음 태그 전
   - [x] 서버 스캔·정리 화면(`ServerScanController`/`ServerScanScreen`/`ServerScanRoute`): 재스캔·태깅(앱이 결과 저장)·썸네일·검색 캐시, `LibraryRequest.NewOnly`, 모의 서버·`smoke_scan.py` (단위 테스트 +12) — 실서버·에뮬레이터 미확인
   - [x] 이어 읽기·기록 길게 누르기 → 공용 빠른 메뉴(`ArchiveQuickController`, 완독 표시·기록 삭제·축소 시트), `HistoryViewModel` (단위 테스트 +13) — 실기기 §9k 미확인
   - [x] 서재 뒤로 가기 보기 스택 + 홈 탭 상태 보존 + `pendingLibraryRequest` (단위 테스트 +8, `LibraryViewModelTest`) — 실기기 §9k 미확인
