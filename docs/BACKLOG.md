@@ -161,6 +161,9 @@
 - 난이도: 하~중.
 
 ### P2-5. 테스트 보강
+- **간헐 실패(먼저 고칠 것)**: `LibraryViewModelTest`가 가끔 `IllegalStateException`(`TestMainDispatcher.kt:72`)으로 실패한다(Release 모의 실행 51456611380 1차, 133개 중 2개 → 재실행 통과).
+  추정 원인: 테스트가 끝나도 ViewModel의 `viewModelScope`가 취소되지 않아, `tearDown`의 `resetMain()`/다음 `setMain()`과 남은 코루틴이 겹친다 → `resetMain()` 전에 ViewModel을 정리(`ViewModelStore.clear()`)하고 코루틴 종료를 기다린다.
+  `setMain`을 쓰는 다른 테스트 3개(`HistoryViewModelInitTest`, `ReaderViewModelInitTest`, `ServerScanViewModelInitTest`)도 같이 본다. 이게 남아 있으면 태그 릴리스가 `checks`에서 멈출 수 있다(실패한 작업만 재실행하면 됨).
 - `UpdateManager`의 `GhRelease.toReleaseInfo()`를 internal/top-level로 빼서 단위 테스트(자산 선택, 체크섬 자산,
   draft 제외). `ReaderViewModel.resolveStartPage` 로직 분리 테스트. Compose UI 테스트(실기기/에뮬)는 선택.
 - 난이도: 하.

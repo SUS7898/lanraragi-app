@@ -16,7 +16,8 @@ name: Release
 #   KEY_PASSWORD      key password
 #
 # Dry run (Run workflow > dry_run): same pipeline on the chosen branch with a throw-away key and
-# without the `release` environment, the signing secrets or the publish job.
+# without the `release` environment or the publish job. No step uses the signing secrets then, but GitHub
+# still hands repository-level secrets to the runner: only keeping them in the Environment avoids that.
 
 on:
   push:
@@ -203,7 +204,7 @@ jobs:
             -storepass:env PW -keypass:env PW -dname "CN=LRR Viewer DRY RUN"
           echo "password=$PW" >> "$GITHUB_OUTPUT"
 
-      # In a dry run the expressions stop at the throw-away values, so the secrets are not read.
+      # In a dry run the expressions stop at the throw-away values, so no step gets the real secrets.
       - name: Build signed release APK
         env:
           KEYSTORE_FILE: ${{ runner.temp }}/release.jks

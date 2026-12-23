@@ -444,6 +444,8 @@
 - Actions → Release → Run workflow → 브랜치 선택, `dry_run` 체크. 또는
   `gh api -X POST repos/SUS7898/lanraragi-app/actions/workflows/release.yml/dispatches -f ref=<브랜치> -f 'inputs[dry_run]=true'`.
 - 다른 점은 셋뿐: 하루짜리 임시 키로 서명, Environment `release`를 쓰지 않음(승인 대기·비밀 없음), `publish`를 건너뛰고 게시할 파일 목록만 출력.
+- 주의: 서명 비밀이 **저장소 수준**에 있는 동안은 모의 실행에서도 GitHub가 그 값을 러너에 넘긴다(어느 단계도 쓰지 않지만, 로그에서 `lrrviewer`가 `***`로
+  가려지는 것이 그 증거 — `KEY_ALIAS` 값). §L-5의 2번(Environment로 이동 + 저장소 비밀 삭제)을 해야 모의 실행이 실제 키와 완전히 분리된다.
 - `release.yml`이나 액션 핀을 바꾸면 태그 전에 한 번 돌린다. `publish` 잡(다운로드·게시)은 모의 실행으로 확인되지 않는다.
 
 ### L-5. 사용자가 GitHub에서 할 일 (코드로 못 하는 것)

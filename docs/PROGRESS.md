@@ -122,3 +122,5 @@
 | 2026-12-03 | v0.1.10 태블릿 크기 `webtoon`·`webtoon_retry`·`overview`·`keys` | ✅ 36/36 |
 | 2026-12-03 | CI run 47052287611·47052287645 + Security Scan run 47052287624·47052287675 (커밋 b9fe1dc, v0.1.10) | ✅ 전부 성공 |
 | 2026-12-03 | Release run 47053002433 (태그 v0.1.10) | ✅ lrr-viewer-v0.1.10.apk · SHA256SUMS · SIGNING-CERT · idsig · mapping 게시 |
+| 2026-12-23 | 묶음 R: Security Scan 51456613704 + CI 51456613603(커밋 d756ea6) | ✅ 전부 성공, SARIF 업로드 정상. 숨어 있던 mobsfscan ERROR 1건이 경고로 드러남(오탐, §L-3) |
+| 2026-12-23 | Release 모의 실행 51456611380 (`dry_run`, 커밋 d756ea6) | 1차 ❌ `LibraryViewModelTest` 간헐 실패(BACKLOG P2-5) → 재실행 ✅ 임시 키 서명·v3·인증서 일치·패키지 검증 통과, `publish` 건너뜀 |
