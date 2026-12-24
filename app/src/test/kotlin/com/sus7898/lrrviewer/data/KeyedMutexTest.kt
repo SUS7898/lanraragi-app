@@ -3,6 +3,7 @@ package com.sus7898.lrrviewer.data
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
@@ -10,6 +11,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 class KeyedMutexTest {
 
@@ -49,6 +51,38 @@ class KeyedMutexTest {
         release.complete(Unit)
         first.join()
         assertEquals(0, locks.activeKeys)
+    }
+
+    @Test
+    fun `a network failure reaches everyone who was waiting, the next one starts afresh`() = runBlocking {
+        val locks = KeyedMutex()
+        val release = CompletableDeferred<Unit>()
+        var runs = 0
+        suspend fun request(result: String) = locks.withLock("url", { if (it == "broken") IOException(it) else null }, { "shared ${it.message}" }) {
+            runs++
+            release.await()
+            result
+        }
+        val first = async(start = CoroutineStart.UNDISPATCHED) { request("broken") }
+        val waiting = List(3) { async(start = CoroutineStart.UNDISPATCHED) { request("fine") } }
+        release.complete(Unit)
+        assertEquals("broken", first.await())
+        assertEquals(List(3) { "shared broken" }, waiting.awaitAll())
+        assertEquals(1, runs)
+        assertEquals("fine", request("fine"))
+        assertEquals(0, locks.activeKeys)
+    }
+
+    @Test
+    fun `after a success the waiting ones still run`() = runBlocking {
+        val locks = KeyedMutex()
+        val release = CompletableDeferred<Unit>()
+        var runs = 0
+        val all = List(3) {
+            async(start = CoroutineStart.UNDISPATCHED) { locks.withLock("url", { _: Int -> null }, { -1 }) { release.await(); ++runs } }
+        }
+        release.complete(Unit)
+        assertEquals(listOf(1, 2, 3), all.awaitAll())
     }
 
     @Test

@@ -222,6 +222,7 @@ v0.1.5: 동기화 파일·백업 · 카드 빠른 메뉴 · 리더 마지막 페
 주 사용 환경이 집 밖의 이동통신이다. 오프라인 저장은 하지 않는다.
 - **GET 자동 재시도** `data/RetryInterceptor.kt`: 설정한 서버만, 1초·3초 뒤 최대 2번, 첫 시도부터 45초까지. 쓰기는 반복하지 않는다. 최대 대기 표와 이유는 TROUBLESHOOTING §M-1.
   인터셉터 순서는 인증·평문 차단 → 재시도 → (OkHttp) → 네트워크 인터셉터. 상태는 `NetworkStatusTracker` → `AppGraph.networkStatus` → `loadingText()`.
+- **그림 요청 순서** `PageRequestQueue`(Coil 인터셉터): 미리 받기는 동시 2개, 화면의 쪽은 제한 없음. 같은 URL을 기다리던 요청은 앞 요청의 네트워크 오류를 함께 받는다(§M-3).
 - **서재**: 더 받기 실패는 `loadMoreError`로 멈춤, 사용자의 새로고침(`refreshAll`)은 카테고리·즐겨찾기도 함께(§M-2).
 
 ## 6. 자체 업데이트 설계

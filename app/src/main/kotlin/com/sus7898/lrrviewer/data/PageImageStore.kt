@@ -43,16 +43,18 @@ class PageImageStore(
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
-    private fun prefetchRequest(url: String): ImageRequest =
+    /** Fetches the file without decoding it. [prefetch] = nobody waits for the page yet (see [PageRequestQueue]). */
+    private fun fileRequest(url: String, prefetch: Boolean): ImageRequest =
         ImageRequest.Builder(context)
             .data(url)
             .memoryCachePolicy(CachePolicy.DISABLED)
             .decoderFactory(DiskOnlyDecoder.Factory)
+            .apply { if (prefetch) markPrefetch() }
             .build()
 
     /** Streams the page into the disk cache in the background without decoding a bitmap. */
     fun enqueuePrefetch(url: String) {
-        imageLoader.enqueue(prefetchRequest(url))
+        imageLoader.enqueue(fileRequest(url, prefetch = true))
     }
 
     /** Runs [block] with the cached file of [url], downloading it first when it is not cached yet. */
@@ -61,7 +63,7 @@ class PageImageStore(
         val cache = imageLoader.diskCache ?: return@withContext null
         var snapshot = cache.openSnapshot(url)
         if (snapshot == null) {
-            imageLoader.execute(prefetchRequest(url))
+            imageLoader.execute(fileRequest(url, prefetch = false))
             snapshot = cache.openSnapshot(url)
         }
         snapshot?.use { block(it.data.toFile()) }
