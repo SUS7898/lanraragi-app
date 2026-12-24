@@ -69,6 +69,7 @@ import com.sus7898.lrrviewer.ui.common.ErrorView
 import com.sus7898.lrrviewer.ui.common.RatingStars
 import com.sus7898.lrrviewer.data.api.userMessage
 import com.sus7898.lrrviewer.ui.common.findActivity
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -418,8 +419,18 @@ fun ReaderScreen(
         // Last page: rate the archive and/or continue with the next one (P1-4). Not over the page by itself: with the menus,
         // or once the user tries to go on.
         val next = state.nextArchive
+        val endCardVisible = atEnd && !endDismissed && (chromeVisible || endRequested)
+        // The second "next" tap may land on the stars or ✕ of the card the first one brought up. Until then the card swallows it.
+        var endCardReady by remember { mutableStateOf(false) }
+        LaunchedEffect(endCardVisible) {
+            endCardReady = false
+            if (endCardVisible) {
+                delay(END_CARD_GUARD_MS)
+                endCardReady = true
+            }
+        }
         AnimatedVisibility(
-            visible = atEnd && !endDismissed && (chromeVisible || endRequested),
+            visible = endCardVisible,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = if (chromeVisible) 132.dp else 40.dp)
@@ -428,7 +439,13 @@ fun ReaderScreen(
             exit = fadeOut() + slideOutVertically { it / 2 },
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                EndRatingCard(rating = state.rating, enabled = vm.canEdit && !state.busy, onRate = vm::setRating, onDismiss = { endDismissed = true })
+                EndRatingCard(
+                    rating = state.rating,
+                    ready = endCardReady,
+                    enabled = vm.canEdit && !state.busy,
+                    onRate = vm::setRating,
+                    onDismiss = { endDismissed = true },
+                )
                 if (next != null) NextArchiveCard(next, state.nextLabel, graph.api.thumbnailUrl(next.arcid)) { onOpenNext(next.arcid) }
             }
         }
@@ -684,16 +701,19 @@ private fun ReaderBottomBar(
     }
 }
 
-/** Last-page rating card (stars write the server tag `rating:N`); ✕ closes the whole end card for this reader. */
+/**
+ * Last-page rating card (stars write the server tag `rating:N`); ✕ closes the whole end card for this reader. While not
+ * [ready] both ignore taps, and the card still keeps them from the page below.
+ */
 @Composable
-private fun EndRatingCard(rating: Int?, enabled: Boolean, onRate: (Int?) -> Unit, onDismiss: () -> Unit) {
+private fun EndRatingCard(rating: Int?, ready: Boolean, enabled: Boolean, onRate: (Int?) -> Unit, onDismiss: () -> Unit) {
     Card {
         Column(Modifier.padding(start = 12.dp, end = 4.dp, bottom = 4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("다 읽었어요 · 평점", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
-                IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, contentDescription = "끝 카드 닫기") }
+                IconButton(onClick = onDismiss, enabled = ready) { Icon(Icons.Filled.Close, contentDescription = "끝 카드 닫기") }
             }
-            RatingStars(rating = rating, enabled = enabled, onRate = onRate, size = 40.dp)
+            RatingStars(rating = rating, enabled = enabled && ready, onRate = onRate, size = 40.dp)
         }
     }
 }

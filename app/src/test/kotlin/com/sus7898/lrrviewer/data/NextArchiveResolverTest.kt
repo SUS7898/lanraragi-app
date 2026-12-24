@@ -122,6 +122,38 @@ class NextArchiveResolverTest {
     }
 
     @Test
+    fun `the last volume does not go back to earlier ones in a list with the newest first`() = runBlocking<Unit> {
+        titles += mapOf("v5" to "제목 5권", "v4" to "제목 4권", "v3" to "제목 3권", "e5" to "제목 5권 [영어]", "q" to "다른 책")
+        val next = resolve("v5", queue = listOf("v5", "e5", "v4", "v3", "q"))!!
+        assertEquals("q", next.archive.arcid)
+        assertTrue(!next.isVolume)
+        assertNull("nothing else in the list", resolve("v5", queue = listOf("v5", "v4", "v3")))
+    }
+
+    @Test
+    fun `earlier volumes are recognized by their own titles when the search fails`() = runBlocking<Unit> {
+        titles += mapOf("v5" to "제목 5권", "v4" to "제목 4권", "c4" to "제목 4화")
+        hanging = "/api/search"
+        assertNull(resolve("v5", queue = listOf("v5", "v4"), timeoutMs = 500))
+        assertEquals("chapters are another count", "c4", resolve("v5", queue = listOf("v5", "v4", "c4"), timeoutMs = 500)!!.archive.arcid)
+        assertNull("a book without a title may be an earlier volume", resolve("v5", queue = listOf("v5", "gone"), timeoutMs = 500))
+    }
+
+    @Test
+    fun `the last book of a tankoubon does not go back to the ones before it`() = runBlocking<Unit> {
+        titles += mapOf("a" to "First", "b" to "Second", "c" to "Third", "q" to "Q")
+        answers["/api/archives/c/tankoubons"] = """{"tankoubons":["TANK_1"]}"""
+        answers["/api/tankoubons/TANK_1"] = """{"id":"TANK_1","archives":["a","b","c"]}"""
+        assertEquals("q", resolve("c", queue = listOf("c", "b", "a", "q"))!!.archive.arcid)
+    }
+
+    @Test
+    fun `a book without a number keeps the next entry even when its title cannot be read`() = runBlocking<Unit> {
+        titles += mapOf("a" to "Best of 2024")
+        assertEquals("gone", resolve("a", queue = listOf("a", "gone"))!!.archive.arcid)
+    }
+
+    @Test
     fun `a title without a number does not search`() = runBlocking<Unit> {
         titles += mapOf("a" to "Best of 2024", "q" to "Q")
         assertEquals("q", resolve("a", queue = listOf("a", "q"))!!.archive.arcid)
@@ -153,6 +185,8 @@ class NextArchiveResolverTest {
         assertEquals(listOf("a", "v"), queueWith(listOf("a"), current = "a", next = "v"))
         assertEquals(listOf("a", "b", "v"), queueWith(listOf("a", "b", "v"), current = "a", next = "v"))
         assertEquals(listOf("b"), queueWith(listOf("b"), current = "a", next = "v"))
+        // Newest first, from v3 on to v4: v3 must not follow v4.
+        assertEquals(listOf("v4", "v2"), queueWith(listOf("v4", "v3", "v2"), current = "v3", next = "v4"))
     }
 
     private companion object {

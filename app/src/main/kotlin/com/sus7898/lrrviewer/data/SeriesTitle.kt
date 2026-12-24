@@ -22,6 +22,9 @@ data class SeriesTitle(
     /** [other] is a later number of the same series. */
     fun isFollowedBy(other: SeriesTitle): Boolean = key == other.key && kind == other.kind && other.number > number
 
+    /** [other] is this number or an earlier one of the same series: read already by whoever is at this one. */
+    fun isPrecededBy(other: SeriesTitle): Boolean = key == other.key && kind == other.kind && other.number <= number
+
     companion object {
         // [0-9], not \d: on Android that also means other scripts' digits, which toDouble() rejects.
         private const val NUMBER = """([0-9]{1,4}(?:\.[0-9]{1,2})?)"""

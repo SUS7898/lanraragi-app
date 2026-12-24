@@ -11,6 +11,9 @@ internal const val SCROLL_FRACTION = 0.9f
 /** Wheel events closer together than this belong to one gesture (a touchpad sends bursts of small steps). */
 internal const val WHEEL_GESTURE_MS = 280L
 
+/** How long the rating stars and ✕ of the end card take no input after it came up: it appears under the finger that taps "next". */
+internal const val END_CARD_GUARD_MS = 600L
+
 /** Where a step comes from; it decides what happens when there is no page left to go to ([endAction]). */
 enum class StepSource {
     /** A tap or a freshly pressed key. */
