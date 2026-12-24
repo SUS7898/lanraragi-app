@@ -223,13 +223,15 @@ v0.1.5: 동기화 파일·백업 · 카드 빠른 메뉴 · 리더 마지막 페
 - **GET 자동 재시도** `data/RetryInterceptor.kt`: 설정한 서버만, 1초·3초 뒤 최대 2번, 첫 시도부터 45초까지. 쓰기는 반복하지 않는다. 최대 대기 표와 이유는 TROUBLESHOOTING §M-1.
   인터셉터 순서는 인증·평문 차단 → 재시도 → (OkHttp) → 네트워크 인터셉터. 상태는 `NetworkStatusTracker` → `AppGraph.networkStatus` → `loadingText()`.
 - **그림 요청 순서** `PageRequestQueue`(Coil 인터셉터): 미리 받기는 동시 2개, 화면의 쪽은 제한 없음. 같은 URL을 기다리던 요청은 앞 요청의 네트워크 오류를 함께 받는다(§M-3).
+- **데이터 절약**(동기화되는 설정 2개): 종량제 네트워크에서 미리 받기 장수 `prefetchPagesMetered`(기본 1), 업데이트 APK는 종량제에서 받지 않음 `updateOnUnmeteredOnly`(기본 켬, "그래도 받기" 가능, 확인은 계속).
+  판별은 `NetworkMeter`(`ConnectivityManager.isActiveNetworkMetered`) 하나로 주입한다. 연결이 바뀌었을 때 알아서 받기 시작하지는 않는다.
 - **서재**: 더 받기 실패는 `loadMoreError`로 멈춤, 사용자의 새로고침(`refreshAll`)은 카테고리·즐겨찾기도 함께(§M-2).
 
 ## 6. 자체 업데이트 설계
 1. `GET https://api.github.com/repos/{owner}/{repo}/releases/latest` (하루 1회 자동 + 수동).
 2. 태그 `vX.Y.Z` → `Version` 비교 (`BuildConfig.VERSION_NAME`).
 3. APK 자산 스트리밍 다운로드하며 SHA-256 계산 → `SHA256SUMS.txt`(또는 GitHub 자산 `digest`)와 대조.
-   체크섬이 없으면 설치 거부.
+   체크섬이 없으면 설치 거부. 종량제 네트워크면 시작하지 않고 `State.WaitingForWifi`(§5e).
 4. `PackageManager.getPackageArchiveInfo(GET_SIGNING_CERTIFICATES)`로 패키지명·versionCode·
    **서명 인증서 SHA-256이 실행 중인 앱과 동일**한지 확인.
 5. `PackageInstaller` 세션으로 설치. `USER_ACTION_NOT_REQUIRED`(API 31+) → 이 앱이 "설치자"가

@@ -177,6 +177,13 @@ private fun UpdateDialogs(graph: AppGraph) {
             confirmButton = { Button(onClick = { updater.download(s.release) }) { Text("다운로드") } },
             dismissButton = { TextButton(onClick = { updater.dismiss() }) { Text("나중에") } },
         )
+        is UpdateManager.State.WaitingForWifi -> AlertDialog(
+            onDismissRequest = { updater.dismiss() },
+            title = { Text("새 버전 ${s.release.version}") },
+            text = { Text("지금은 모바일 데이터라 받지 않았습니다. Wi-Fi에서 받습니다: 연결한 뒤 설정 → 업데이트에서 받으세요.") },
+            confirmButton = { TextButton(onClick = { updater.download(s.release, force = true) }) { Text("그래도 받기") } },
+            dismissButton = { TextButton(onClick = { updater.dismiss() }) { Text("나중에") } },
+        )
         is UpdateManager.State.Downloading -> AlertDialog(
             onDismissRequest = {},
             title = { Text("업데이트 다운로드 중") },

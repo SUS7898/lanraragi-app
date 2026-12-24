@@ -78,6 +78,7 @@ fun SettingsScreen(graph: AppGraph, onOpenCategoryOrder: () -> Unit, onOpenServe
             SwitchRow("읽는 동안 화면 항상 켜기", settings.keepScreenOn) { v -> update { it.copy(keepScreenOn = v) } }
             SwitchRow("페이지 번호 표시", settings.showPageNumber, "메뉴가 숨겨져 있을 때 하단에 표시") { v -> update { it.copy(showPageNumber = v) } }
             StepperRow("미리 불러올 페이지 수", settings.prefetchPages, 0..10, subtitle = "다음 페이지를 백그라운드에서 스트리밍해 디스크 캐시에 저장") { v -> update { it.copy(prefetchPages = v) } }
+            StepperRow("모바일 데이터에서 미리 불러올 페이지 수", settings.prefetchPagesMetered, 0..10, subtitle = "종량제 네트워크(모바일 데이터, 핫스팟)에서는 위 값 대신 사용") { v -> update { it.copy(prefetchPagesMetered = v) } }
             SwitchRow("서버에 읽기 진행률 저장", settings.syncProgress, "서버의 '서버 측 진행률 추적'이 켜져 있을 때만 동작") { v -> update { it.copy(syncProgress = v) } }
             SwitchRow("읽기 시작 시 NEW 표시 해제", settings.clearNewOnRead) { v -> update { it.copy(clearNewOnRead = v) } }
             KeyboardHelpItem()

@@ -76,12 +76,16 @@ class UpdateManager(
     private val context: Context,
     private val client: OkHttpClient,
     private val scope: CoroutineScope,
+    /** True while a download should wait for Wi-Fi (setting + metered network); see [State.WaitingForWifi]. */
+    private val holdDownload: () -> Boolean = { false },
 ) {
     sealed interface State {
         data object Idle : State
         data object Checking : State
         data class UpToDate(val checkedAt: Long) : State
         data class Available(val release: ReleaseInfo) : State
+        /** Not downloaded because the network is metered. The user downloads later, or now with `download(release, force = true)`. */
+        data class WaitingForWifi(val release: ReleaseInfo) : State
         data class Downloading(val release: ReleaseInfo, val progress: Float) : State
         data class Verifying(val release: ReleaseInfo) : State
         data class ReadyToInstall(val release: ReleaseInfo, val file: File) : State
@@ -177,7 +181,12 @@ class UpdateManager(
 
     // ------------------------------------------------------------------ download + verify
 
-    fun download(release: ReleaseInfo) {
+    /** [force]: also on a metered network. */
+    fun download(release: ReleaseInfo, force: Boolean = false) {
+        if (!force && holdDownload()) {
+            _state.value = State.WaitingForWifi(release)
+            return
+        }
         scope.launch(Dispatchers.IO) {
             try {
                 _state.value = State.Downloading(release, 0f)

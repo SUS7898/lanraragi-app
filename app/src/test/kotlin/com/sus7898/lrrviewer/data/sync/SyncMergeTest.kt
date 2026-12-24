@@ -1,5 +1,6 @@
 package com.sus7898.lrrviewer.data.sync
 
+import com.sus7898.lrrviewer.data.AppSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -125,6 +126,15 @@ class SyncMergeTest {
         // ...but reading it again on the other device after the deletion brings it back.
         val readAgain = remote.copy(progress = listOf(SyncedProgress("x", lastReadAt = 3_000)))
         assertTrue(SyncMerge.plan(localWithTombstone, readAgain).second.progress.any { it.arcid == "x" })
+    }
+
+    @Test
+    fun `the data saver settings travel and stay in range`() {
+        val here = AppSettings(prefetchPagesMetered = 4, updateOnUnmeteredOnly = false)
+        val there = SyncedSettings.from(here).applyTo(AppSettings())
+        assertEquals(4, there.prefetchPagesMetered)
+        assertFalse(there.updateOnUnmeteredOnly)
+        assertEquals(10, SyncedSettings(prefetchPagesMetered = 999).applyTo(AppSettings()).prefetchPagesMetered)
     }
 
     @Test

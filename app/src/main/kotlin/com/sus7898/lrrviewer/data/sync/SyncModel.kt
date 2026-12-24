@@ -25,6 +25,7 @@ data class SyncedSettings(
     val keepScreenOn: Boolean = true,
     val showPageNumber: Boolean = true,
     val prefetchPages: Int = 3,
+    val prefetchPagesMetered: Int = 1,
     val syncProgress: Boolean = true,
     val clearNewOnRead: Boolean = true,
     val themeMode: String = ThemeMode.SYSTEM.name,
@@ -36,6 +37,7 @@ data class SyncedSettings(
     val animatePageTurn: Boolean = true,
     val showContinueReading: Boolean = true,
     val autoCheckUpdates: Boolean = true,
+    val updateOnUnmeteredOnly: Boolean = true,
     val webtoonGapDp: Int = 0,
     val autoScrollSpeed: Int = 3,
 ) {
@@ -48,6 +50,7 @@ data class SyncedSettings(
         keepScreenOn = keepScreenOn,
         showPageNumber = showPageNumber,
         prefetchPages = prefetchPages.coerceIn(0, 10),
+        prefetchPagesMetered = prefetchPagesMetered.coerceIn(0, 10),
         syncProgress = syncProgress,
         clearNewOnRead = clearNewOnRead,
         themeMode = enumOr(themeMode, s.themeMode),
@@ -59,6 +62,7 @@ data class SyncedSettings(
         animatePageTurn = animatePageTurn,
         showContinueReading = showContinueReading,
         autoCheckUpdates = autoCheckUpdates,
+        updateOnUnmeteredOnly = updateOnUnmeteredOnly,
         webtoonGapDp = webtoonGapDp.coerceIn(0, 32),
         autoScrollSpeed = autoScrollSpeed.coerceIn(1, 10),
     )
@@ -73,6 +77,7 @@ data class SyncedSettings(
             keepScreenOn = s.keepScreenOn,
             showPageNumber = s.showPageNumber,
             prefetchPages = s.prefetchPages,
+            prefetchPagesMetered = s.prefetchPagesMetered,
             syncProgress = s.syncProgress,
             clearNewOnRead = s.clearNewOnRead,
             themeMode = s.themeMode.name,
@@ -84,6 +89,7 @@ data class SyncedSettings(
             animatePageTurn = s.animatePageTurn,
             showContinueReading = s.showContinueReading,
             autoCheckUpdates = s.autoCheckUpdates,
+            updateOnUnmeteredOnly = s.updateOnUnmeteredOnly,
             webtoonGapDp = s.webtoonGapDp,
             autoScrollSpeed = s.autoScrollSpeed,
         )

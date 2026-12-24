@@ -4,12 +4,14 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.sus7898.lrrviewer.data.AppSettings
+import com.sus7898.lrrviewer.data.NetworkMeter
 import com.sus7898.lrrviewer.data.PageImageStore
 import com.sus7898.lrrviewer.data.PageInfoRepository
 import com.sus7898.lrrviewer.data.PageSize
 import com.sus7898.lrrviewer.data.ReadingMode
 import com.sus7898.lrrviewer.data.continuousToggle
 import com.sus7898.lrrviewer.data.isContinuous
+import com.sus7898.lrrviewer.data.prefetchCount
 import com.sus7898.lrrviewer.data.ReadingProgressRepository
 import com.sus7898.lrrviewer.data.api.Archive
 import com.sus7898.lrrviewer.data.api.FilesResponse
@@ -52,6 +54,7 @@ class ReaderViewModel(
         val settings: StateFlow<AppSettings>,
         /** Outlives the ViewModel; used to flush progress from onCleared(). */
         val appScope: CoroutineScope,
+        val network: NetworkMeter = NetworkMeter { false },
     )
 
     data class UiState(
@@ -252,7 +255,7 @@ class ReaderViewModel(
     fun prefetchAround(index: Int) {
         val pages = _state.value.pages
         if (pages.isEmpty()) return
-        val count = deps.settings.value.prefetchPages
+        val count = deps.settings.value.prefetchCount(deps.network.isMetered())
         val targets = (index + 1..index + count) + (index - 1)
         for (i in targets) {
             if (i !in pages.indices || !prefetched.add(i)) continue

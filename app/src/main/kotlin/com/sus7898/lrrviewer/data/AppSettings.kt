@@ -61,6 +61,8 @@ data class AppSettings(
     val keepScreenOn: Boolean = true,
     val showPageNumber: Boolean = true,
     val prefetchPages: Int = 3,
+    /** Used instead of [prefetchPages] on a metered network (mobile data). */
+    val prefetchPagesMetered: Int = 1,
     val syncProgress: Boolean = true,
     val clearNewOnRead: Boolean = true,
     val cacheSizeMb: Int = 512,
@@ -97,6 +99,8 @@ data class AppSettings(
     /** Most recent first, at most [MAX_RECENT_SEARCHES]. */
     val recentSearches: List<String> = emptyList(),
     val autoCheckUpdates: Boolean = true,
+    /** Do not download an update on a metered network without asking. The check itself always runs. */
+    val updateOnUnmeteredOnly: Boolean = true,
     val lastUpdateCheck: Long = 0L,
     // --- sync (see data/sync/SyncManager.kt) ---
     /** Persisted SAF document URI of the linked sync file, "" = not linked. */

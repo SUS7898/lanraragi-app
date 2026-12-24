@@ -44,6 +44,11 @@ fun UpdateSection(graph: AppGraph, settings: AppSettings) {
         subtitle = "하루 1회 GitHub Releases 를 조회합니다",
         checked = settings.autoCheckUpdates,
     ) { v -> scope.launch { graph.settings.edit { it.copy(autoCheckUpdates = v) } } }
+    SwitchRow(
+        title = "Wi-Fi에서만 업데이트 받기",
+        subtitle = "모바일 데이터에서는 새 버전을 알리기만 합니다",
+        checked = settings.updateOnUnmeteredOnly,
+    ) { v -> scope.launch { graph.settings.edit { it.copy(updateOnUnmeteredOnly = v) } } }
     ListItem(
         headlineContent = { Text("마지막 확인") },
         supportingContent = { Text(if (settings.lastUpdateCheck > 0) formatDateTime(settings.lastUpdateCheck / 1000) else "없음") },
@@ -79,6 +84,14 @@ fun UpdateSection(graph: AppGraph, settings: AppSettings) {
                         Button(onClick = { updater.download(s.release) }) { Text("다운로드") }
                         TextButton(onClick = { context.openUrl(s.release.htmlUrl) }) { Text("릴리스 페이지") }
                     }
+                }
+            }
+
+            is UpdateManager.State.WaitingForWifi -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("새 버전 ${s.release.version}: 지금은 모바일 데이터라 받지 않았습니다. Wi-Fi에서 받습니다.", style = MaterialTheme.typography.bodyMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { updater.download(s.release) }) { Text("다운로드") }
+                    TextButton(onClick = { updater.download(s.release, force = true) }) { Text("그래도 받기") }
                 }
             }
 

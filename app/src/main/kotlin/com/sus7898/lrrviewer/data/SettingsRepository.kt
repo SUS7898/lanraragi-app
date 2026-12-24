@@ -35,6 +35,7 @@ class SettingsRepository(private val context: Context, private val secure: Secur
         val KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
         val SHOW_PAGE_NUMBER = booleanPreferencesKey("show_page_number")
         val PREFETCH = intPreferencesKey("prefetch_pages")
+        val PREFETCH_METERED = intPreferencesKey("prefetch_pages_metered")
         val SYNC_PROGRESS = booleanPreferencesKey("sync_progress")
         val CLEAR_NEW = booleanPreferencesKey("clear_new_on_read")
         val CACHE_MB = intPreferencesKey("cache_size_mb")
@@ -58,6 +59,7 @@ class SettingsRepository(private val context: Context, private val secure: Secur
         val APP_LOCK_GRACE = intPreferencesKey("app_lock_grace_sec")
         val HIDE_IN_RECENTS = booleanPreferencesKey("hide_in_recents")
         val AUTO_UPDATE = booleanPreferencesKey("auto_check_updates")
+        val UPDATE_UNMETERED_ONLY = booleanPreferencesKey("update_on_unmetered_only")
         val LAST_UPDATE_CHECK = longPreferencesKey("last_update_check")
         val SYNC_FILE_URI = stringPreferencesKey("sync_file_uri")
         val LAST_SYNC_AT = longPreferencesKey("last_sync_at")
@@ -126,6 +128,7 @@ class SettingsRepository(private val context: Context, private val secure: Secur
         keepScreenOn = this[Keys.KEEP_SCREEN_ON] ?: true,
         showPageNumber = this[Keys.SHOW_PAGE_NUMBER] ?: true,
         prefetchPages = this[Keys.PREFETCH] ?: 3,
+        prefetchPagesMetered = this[Keys.PREFETCH_METERED] ?: 1,
         syncProgress = this[Keys.SYNC_PROGRESS] ?: true,
         clearNewOnRead = this[Keys.CLEAR_NEW] ?: true,
         cacheSizeMb = this[Keys.CACHE_MB] ?: 512,
@@ -149,6 +152,7 @@ class SettingsRepository(private val context: Context, private val secure: Secur
         hideInRecents = this[Keys.HIDE_IN_RECENTS] ?: false,
         recentSearches = this[Keys.RECENT_SEARCHES].orEmpty().split('\n').filter { it.isNotBlank() }.take(MAX_RECENT_SEARCHES),
         autoCheckUpdates = this[Keys.AUTO_UPDATE] ?: true,
+        updateOnUnmeteredOnly = this[Keys.UPDATE_UNMETERED_ONLY] ?: true,
         lastUpdateCheck = this[Keys.LAST_UPDATE_CHECK] ?: 0L,
         syncFileUri = this[Keys.SYNC_FILE_URI] ?: "",
         lastSyncAt = this[Keys.LAST_SYNC_AT] ?: 0L,
@@ -169,6 +173,7 @@ class SettingsRepository(private val context: Context, private val secure: Secur
         this[Keys.KEEP_SCREEN_ON] = s.keepScreenOn
         this[Keys.SHOW_PAGE_NUMBER] = s.showPageNumber
         this[Keys.PREFETCH] = s.prefetchPages.coerceIn(0, 10)
+        this[Keys.PREFETCH_METERED] = s.prefetchPagesMetered.coerceIn(0, 10)
         this[Keys.SYNC_PROGRESS] = s.syncProgress
         this[Keys.CLEAR_NEW] = s.clearNewOnRead
         this[Keys.CACHE_MB] = s.cacheSizeMb.coerceIn(64, 8192)
@@ -193,6 +198,7 @@ class SettingsRepository(private val context: Context, private val secure: Secur
         this[Keys.RECENT_SEARCHES] = s.recentSearches.map { it.replace('\n', ' ').trim() }.filter { it.isNotEmpty() }
             .distinct().take(MAX_RECENT_SEARCHES).joinToString("\n")
         this[Keys.AUTO_UPDATE] = s.autoCheckUpdates
+        this[Keys.UPDATE_UNMETERED_ONLY] = s.updateOnUnmeteredOnly
         this[Keys.LAST_UPDATE_CHECK] = s.lastUpdateCheck
         this[Keys.SYNC_FILE_URI] = s.syncFileUri
         this[Keys.LAST_SYNC_AT] = s.lastSyncAt

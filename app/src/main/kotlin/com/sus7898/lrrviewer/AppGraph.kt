@@ -9,9 +9,11 @@ import coil3.memory.MemoryCache
 import coil3.network.ConnectivityChecker
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
+import com.sus7898.lrrviewer.data.AndroidNetworkMeter
 import com.sus7898.lrrviewer.data.AppSettings
 import com.sus7898.lrrviewer.data.CategoryOrderRepository
 import com.sus7898.lrrviewer.data.FavoritesRepository
+import com.sus7898.lrrviewer.data.NetworkMeter
 import com.sus7898.lrrviewer.data.NetworkStatus
 import com.sus7898.lrrviewer.data.NetworkStatusTracker
 import com.sus7898.lrrviewer.data.PageExport
@@ -27,6 +29,7 @@ import com.sus7898.lrrviewer.data.SingleFlightInterceptor
 import com.sus7898.lrrviewer.data.api.LrrApi
 import com.sus7898.lrrviewer.data.api.LrrAuthInterceptor
 import com.sus7898.lrrviewer.data.db.AppDatabase
+import com.sus7898.lrrviewer.data.holdsUpdateDownload
 import com.sus7898.lrrviewer.data.sync.SyncManager
 import com.sus7898.lrrviewer.ui.library.LibraryRequest
 import com.sus7898.lrrviewer.ui.reader.ReaderViewModel
@@ -116,7 +119,9 @@ class AppGraph(private val app: Application) {
     /** Settings / history / category order / searches through a user-picked sync file (see data/sync). */
     val sync = SyncManager(app, settings, progress, categoryOrder)
 
-    val updater = UpdateManager(app, httpClient, scope)
+    private val networkMeter: NetworkMeter = AndroidNetworkMeter(app)
+
+    val updater = UpdateManager(app, httpClient, scope, holdDownload = { settingsState.value.holdsUpdateDownload(networkMeter.isMetered()) })
 
     val readerDeps = ReaderViewModel.Deps(
         api = api,
@@ -125,6 +130,7 @@ class AppGraph(private val app: Application) {
         store = pageStore,
         settings = settingsState,
         appScope = scope,
+        network = networkMeter,
     )
 
     /** Archive ids of the list the reader was opened from (library results, tankoubon, history): "next archive" source. */

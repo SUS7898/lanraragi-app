@@ -23,6 +23,7 @@ Room 엔티티 변경은 없다(필요해지면 멈추고 보고 — 스키마 J
 6. **데이터 절약**(둘 다 동기화 대상 설정 → `SyncedSettings`에도 추가):
    - `prefetchPagesMetered: Int`(기본 1): 활성 네트워크가 종량제(`ConnectivityManager.isActiveNetworkMetered`)이면 `prefetchPages` 대신 사용. 설정 → 뷰어 기본값에 "모바일 데이터에서 미리 불러올 페이지 수".
    - `updateOnUnmeteredOnly: Boolean`(기본 true): 종량제에서 업데이트 APK 다운로드를 시작하지 않고 "Wi-Fi에서 받습니다" + [그래도 받기]. 확인(릴리스 조회)은 계속 한다.
+   - ✅ 구현됨(stage 1). "Wi-Fi에서 받습니다"는 안내이고, Wi-Fi에 연결되면 저절로 받는 기능은 없다(다음 확인이나 "다운로드" 버튼으로).
 - 테스트: 재시도 인터셉터(GET 2회 후 성공/3회 실패/PUT 미재시도/취소), F14 상태 전이, 프리페치 동시성 제한, SingleFlight 실패 전파, 종량제 분기(네트워크 판별은 인터페이스로 주입).
 
 ## B5. 보안 · 잠금 보강 (검토 문서 §3의 L1, L3~L10)

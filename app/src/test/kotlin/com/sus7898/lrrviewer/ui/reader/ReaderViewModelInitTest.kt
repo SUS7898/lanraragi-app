@@ -392,6 +392,24 @@ class ReaderViewModelInitTest {
         assertEquals(1, open(requested = -1, local = null, server = 2, progress = progress).state.value.currentPage)
     }
 
+    @Test
+    fun `the prefetch count follows the network`() = main.runTest {
+        settings.value = settings.value.copy(prefetchPages = 2, prefetchPagesMetered = 1)
+        for ((metered, expected) in listOf(false to 2, true to 1)) {
+            val enqueued = java.util.concurrent.atomic.AtomicInteger()
+            val loader = Proxy.newProxyInstance(ImageLoader::class.java.classLoader, arrayOf(ImageLoader::class.java)) { _, method, _ ->
+                if (method.name == "enqueue") enqueued.incrementAndGet()
+                null
+            } as ImageLoader
+            val store = PageImageStore(ContextWrapper(null), loader)
+            val metering = ReaderViewModel.Deps(deps.api, history(), deps.pageInfo, store, settings, deps.appScope, network = { metered })
+            loaded(reader(0, metering))
+            withTimeout(10_000) { while (enqueued.get() < expected) delay(20) }
+            delay(200)
+            assertEquals("metered $metered", expected, enqueued.get())
+        }
+    }
+
     private companion object {
         const val ID = "abc123"
     }
