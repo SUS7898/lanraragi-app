@@ -2,6 +2,7 @@ package com.sus7898.lrrviewer.ui.reader
 
 import android.content.ContextWrapper
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModelStore
 import coil3.ImageLoader
 import com.sus7898.lrrviewer.MainDispatcherRule
 import com.sus7898.lrrviewer.copyForRestore
@@ -11,10 +12,14 @@ import com.sus7898.lrrviewer.data.PageImageStore
 import com.sus7898.lrrviewer.data.PageInfoRepository
 import com.sus7898.lrrviewer.data.ReadingMode
 import com.sus7898.lrrviewer.data.ReadingProgressRepository
+import com.sus7898.lrrviewer.data.ReadingProgress
 import com.sus7898.lrrviewer.data.api.LrrApi
 import com.sus7898.lrrviewer.data.api.LrrAuthInterceptor
 import com.sus7898.lrrviewer.data.db.PageInfoDao
 import com.sus7898.lrrviewer.data.db.ReadingProgressDao
+import com.sus7898.lrrviewer.data.sync.SyncMerge
+import com.sus7898.lrrviewer.data.sync.SyncSnapshot
+import com.sus7898.lrrviewer.data.sync.SyncedProgress
 import com.sus7898.lrrviewer.routeArgumentNames
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -218,11 +223,16 @@ class ReaderViewModelInitTest {
     }
 
     /** Opens the 3-page book; [local] = 0-based page of this device's history (null = none), [server] = 1-based server progress. */
-    private suspend fun open(requested: Int, local: Int?, server: Int): ReaderViewModel {
-        tracksProgress = true
+    private suspend fun open(
+        requested: Int,
+        local: Int?,
+        server: Int,
+        progress: ReadingProgressRepository = ReadingProgressRepository(FakeReadingProgressDao()),
+        tracks: Boolean = true,
+    ): ReaderViewModel {
+        tracksProgress = tracks
         serverProgress = server
         progressPuts.clear()
-        val progress = ReadingProgressRepository(FakeReadingProgressDao())
         if (local != null) progress.record(ID, "t", page = local, pageCount = 3)
         val vm = reader(requested, ReaderViewModel.Deps(deps.api, progress, deps.pageInfo, deps.store, settings, deps.appScope))
         loaded(vm)
@@ -259,6 +269,113 @@ class ReaderViewModelInitTest {
         assertEquals(0, open(requested = -1, local = 2, server = 3).state.value.currentPage)
         assertEquals(0, open(requested = -1, local = 2, server = 1).state.value.currentPage)
         assertEquals(0, open(requested = -1, local = null, server = 3).state.value.currentPage)
+    }
+
+    // ------------------------------------------------------------------ progress rules (docs/DESIGN.md §5d; numbers = table rows)
+
+    private fun history() = ReadingProgressRepository(FakeReadingProgressDao())
+
+    /** What SyncManager.merge does with the history rows of the other device's file ([remote]). */
+    private suspend fun syncInto(local: ReadingProgressRepository, remote: ReadingProgressRepository) {
+        suspend fun rows(r: ReadingProgressRepository) = SyncSnapshot(
+            progress = r.all().map { SyncedProgress(it.arcid, it.title, it.page, it.pageCount, it.lastReadAt) },
+            deletedProgress = r.tombstones(),
+        )
+        val (_, merged) = SyncMerge.plan(rows(local), rows(remote))
+        merged.deletedProgress.forEach { (id, at) -> local.applyTombstone(id, at) }
+        merged.progress.forEach { local.putIfNewer(ReadingProgress(it.arcid, it.title, it.page, it.pageCount, it.lastReadAt)) }
+    }
+
+    @Test
+    fun `rule 8 - the page is saved on this device after the delay and overwrites a later one`() = main.runTest {
+        val progress = history()
+        val vm = open(requested = 0, local = 2, server = 3, progress = progress)
+        vm.onPageChanged(1)
+        assertEquals(2, progress.get(ID)!!.page) // not yet: 0.7 s
+        withTimeout(10_000) { while (progress.get(ID)!!.page != 1) delay(50) }
+        awaitProgressPut(vm)
+        assertEquals(setOf(2), progressPuts.toSet()) // the server goes back too
+    }
+
+    @Test
+    fun `rule 9 - the server gets no progress when the setting is off or it does not track progress`() = main.runTest {
+        for ((setting, tracks) in listOf(false to true, true to false)) {
+            settings.value = settings.value.copy(syncProgress = setting)
+            val progress = history()
+            val vm = open(requested = -1, local = null, server = 0, progress = progress, tracks = tracks)
+            repeat(10) { vm.setReadingModeOverride(null); delay(50) } // each call saves; the tracking flag has loaded by the end
+            vm.onPageChanged(1)
+            delay(1_200)
+            assertEquals(1, progress.get(ID)!!.page)
+            assertEquals("setting $setting, tracks $tracks", emptyList<Int>(), progressPuts.toList())
+        }
+    }
+
+    @Test
+    fun `rule 10 - closing the reader saves the current page without waiting`() = main.runTest {
+        val progress = history()
+        val vm = open(requested = 0, local = null, server = 0, progress = progress)
+        vm.onPageChanged(2)
+        ViewModelStore().apply { put("reader", vm) }.clear() // = the screen is gone: onCleared()
+        withTimeout(690) { while (progress.get(ID)?.page != 2) delay(10) } // sooner than the 0.7 s delay
+    }
+
+    @Test
+    fun `two devices - what the other one read further opens here through the sync file alone`() = main.runTest {
+        val here = history()
+        here.record(ID, "t", 0, 3)
+        delay(5)
+        val there = history()
+        there.record(ID, "t", 1, 3)
+        syncInto(here, there)
+        assertEquals(1, open(requested = -1, local = null, server = 0, progress = here, tracks = false).state.value.currentPage)
+    }
+
+    @Test
+    fun `two devices - an older row of the other one changes nothing`() = main.runTest {
+        val there = history()
+        there.record(ID, "t", 0, 3)
+        delay(5)
+        val here = history()
+        here.record(ID, "t", 1, 3)
+        syncInto(here, there)
+        assertEquals(1, open(requested = -1, local = null, server = 0, progress = here, tracks = false).state.value.currentPage)
+    }
+
+    @Test
+    fun `two devices - reading again on the other one is followed after a sync but not before (conflict K1)`() = main.runTest {
+        val here = history()
+        here.record(ID, "t", 2, 3) // finished here
+        delay(5)
+        val there = history()
+        there.record(ID, "t", 1, 3) // reading it again there; the server has page 2
+        assertEquals(0, open(requested = -1, local = null, server = 2, progress = here).state.value.currentPage)
+        syncInto(here, there)
+        assertEquals(1, open(requested = -1, local = null, server = 2, progress = here).state.value.currentPage)
+    }
+
+    @Test
+    fun `two devices - starting over on the other one loses to the later page here (conflict K2)`() = main.runTest {
+        // Here page 2 (older), there started again at page 1: the open rule takes the larger page, not the latest one.
+        assertEquals(1, open(requested = -1, local = 1, server = 1).state.value.currentPage)
+    }
+
+    @Test
+    fun `undoing the completion mark opens the book where it was`() = main.runTest {
+        val progress = history()
+        progress.record(ID, "t", 1, 3)
+        val before = progress.markCompleted(ID, null)!!
+        assertEquals(0, open(requested = -1, local = null, server = 2, progress = progress).state.value.currentPage)
+        progress.restore(before)
+        assertEquals(1, open(requested = -1, local = null, server = 2, progress = progress).state.value.currentPage)
+    }
+
+    @Test
+    fun `a deleted history row still resumes at the server progress (conflict K3)`() = main.runTest {
+        val progress = history()
+        progress.record(ID, "t", 1, 3)
+        progress.remove(ID)
+        assertEquals(1, open(requested = -1, local = null, server = 2, progress = progress).state.value.currentPage)
     }
 
     private companion object {

@@ -191,6 +191,33 @@ v0.1.5: 동기화 파일·백업 · 카드 빠른 메뉴 · 리더 마지막 페
 상태는 `AppGraph.serverScan`(`data/ServerScanController`, 순수 Kotlin)에 있어 화면을 나가도 유지되고, 상태 폴링은 서재(홈)나 스캔 화면이 보일 때만 한다.
 빈 서재(필터 없음)에도 진입 버튼. 설계: `docs/design/2026-12-server-scan.md`(§10 구현 메모), `2026-12-bundle-a.md` A4.
 
+## 5d. 진행률 규칙 (현재 구현, v0.1.12 묶음 B0에서 표와 테스트로 고정)
+쪽 번호는 앱 안에서 0부터, 서버(`progress`)는 1부터 센다. "완독" = 로컬은 `page >= pageCount-1`, 서버는 `progress >= pagecount`.
+한 행을 바꾸면 **표와 테스트를 같은 커밋에서** 고친다. 테스트: `ReaderViewModelInitTest`(R), `ReadingProgressRepositoryTest`(P), `SyncMergeTest`(S), `ArchiveQuickControllerTest`(Q).
+
+| # | 상황 | 규칙 | 테스트 |
+|---|---|---|---|
+| 1 | 쪽을 지정해 열기(목차·전체 페이지·처음부터 읽기 = 0) | 지정한 쪽. 로컬·서버 값은 보지 않는다 | R `reading from the start…` |
+| 2 | "이어서" 열기(`-1`), 둘 다 읽는 중이거나 한쪽만 있음 | 로컬과 서버 중 **큰 쪽** | R `resuming starts at the later…` |
+| 3 | `-1`, 로컬이 완독 | 0쪽(다시 읽기). 서버 값은 보지 않는다 | R `a book finished here…` |
+| 4 | `-1`, 로컬 기록 없음 + 서버 완독 | 0쪽(다시 읽기) | R `a book finished here…` |
+| 5 | `-1`, 로컬은 읽는 중 + 서버만 완독 | 마지막 쪽(0쪽이면 서버를 1로 되감는다, TROUBLESHOOTING §K-12) | R `a book finished on another device only…` |
+| 6 | 리더의 새로고침·다시 시도 | 지금 보던 쪽 | R `refreshing stays…` |
+| 7 | 프로세스 종료 뒤 복원 | `SavedStateHandle`의 쪽(지정 쪽보다 우선) | R `a reader recreated…` |
+| 8 | 쪽이 바뀜 | 0.7초 뒤 로컬에 **덮어쓰기**(뒤로 넘겨도), 서버도 같은 쪽으로(뒤로도 간다) | R `rule 8…` |
+| 9 | 서버 저장 조건 | "서버에 읽기 진행률 저장" 켬 **그리고** 서버의 진행률 추적 켜짐. 실패는 조용히 무시(다음 쪽에서 다시 보낸다) | R `rule 9…` |
+| 10 | 리더를 닫음 | 기다리지 않고 현재 쪽을 바로 저장 | R `rule 10…` |
+| 11 | 동기화 병합 | 작품마다 `lastReadAt`이 **최신**인 행. 쪽 번호의 크기는 보지 않는다 | S `newer remote…`, R `two devices…` |
+| 12 | 동기화의 삭제(툼스톤) | 삭제 뒤에 다시 읽은 행만 살아남는다 | S `a deletion on the other device…`, `a local deletion…` |
+| 13 | 완독으로 표시 | 로컬을 마지막 쪽으로. 서버에는 실행 취소 없이 스낵바가 끝난 뒤 마지막 쪽을 보낸다 | P `markCompleted…`, Q |
+| 14 | 완독 표시의 실행 취소 | 로컬을 이전 쪽으로(`lastReadAt`은 지금). 서버에는 아무것도 보내지 않는다 | P `restore…`, R `undoing the completion…` |
+| 15 | 기록에서 삭제 | 로컬 행만 지우고 툼스톤을 남긴다. 서버 진행률은 그대로 | P, Q, R `a deleted history row…` |
+
+**규칙끼리 충돌하는 곳** (고치지 않고 테스트로 지금 동작만 고정, BACKLOG 세션 8):
+- **충돌 K1** (3 ↔ 11): 이 기기에서 완독한 책을 다른 기기에서 다시 읽는 중이면, 동기화 전에는 0쪽에서 열리고(서버 값을 안 봄) 서버 진행률도 되감긴다. 동기화 뒤에는 다른 기기의 쪽에서 열린다.
+- **충돌 K2** (2 ↔ 11): 열 때는 "큰 쪽", 동기화는 "최신"이다. 다른 기기에서 처음부터 다시 읽기 시작했으면 동기화 전에는 이 기기의 옛(더 큰) 쪽에서 열린다. 서버 진행률에는 시각이 없어 어느 쪽이 최신인지 알 수 없다.
+- **충돌 K3** (2 ↔ 15): 기록을 지워도 서버 진행률이 남아 있어 다시 열면 1쪽이 아니라 서버의 쪽에서 열린다.
+
 ## 6. 자체 업데이트 설계
 1. `GET https://api.github.com/repos/{owner}/{repo}/releases/latest` (하루 1회 자동 + 수동).
 2. 태그 `vX.Y.Z` → `Version` 비교 (`BuildConfig.VERSION_NAME`).
