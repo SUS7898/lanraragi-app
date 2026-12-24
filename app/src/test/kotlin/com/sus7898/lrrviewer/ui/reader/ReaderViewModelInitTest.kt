@@ -43,6 +43,8 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import java.lang.reflect.Proxy
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Regression test for the v0.1.7 crash on every reader open (docs/TROUBLESHOOTING.md I-1): viewModelScope runs on
@@ -62,6 +64,10 @@ class ReaderViewModelInitTest {
     @Volatile private var serverProgress = 0
     @Volatile private var tracksProgress = false
     @Volatile private var infoFails = false
+    @Volatile private var putsFail = false
+
+    /** The PUT of this page (1-based) is answered only after the latch opens. */
+    @Volatile private var heldPut: Pair<Int, CountDownLatch>? = null
     private val progressPuts = java.util.concurrent.CopyOnWriteArrayList<Int>()
     private val uncaught get() = main.uncaught
 
@@ -90,8 +96,10 @@ class ReaderViewModelInitTest {
                 else -> {
                     val path = request.requestUrl!!.encodedPath
                     if (request.method == "PUT" && path.startsWith("/api/archives/$ID/progress/")) {
-                        progressPuts += path.substringAfterLast('/').toInt()
-                        MockResponse().setBody("""{"success":1}""")
+                        val page = path.substringAfterLast('/').toInt()
+                        progressPuts += page
+                        heldPut?.let { (held, latch) -> if (held == page) latch.await(10, TimeUnit.SECONDS) }
+                        if (putsFail) MockResponse().setResponseCode(500) else MockResponse().setBody("""{"success":1}""")
                     } else {
                         MockResponse().setResponseCode(404)
                     }
@@ -347,6 +355,90 @@ class ReaderViewModelInitTest {
         delay(500)
         assertEquals(2, progress.get(ID)!!.page)
         assertEquals(emptyList<Int>(), progressPuts.toList())
+    }
+
+    private fun close(vm: ReaderViewModel) = ViewModelStore().apply { put("reader", vm) }.clear()
+
+    /** Sooner than the 0.7 s delay, which would save by itself. */
+    private suspend fun awaitRow(progress: ReadingProgressRepository, page: Int) =
+        withTimeout(600) { while (progress.get(ID)?.page != page) delay(10) }
+
+    /** A reader on page 1 (0-based) with that page saved here and on the server. */
+    private suspend fun savedOnPage1(progress: ReadingProgressRepository): ReaderViewModel {
+        val vm = open(requested = 0, local = null, server = 0, progress = progress)
+        vm.onPageChanged(1)
+        awaitProgressPut(vm)
+        assertEquals(1, progress.get(ID)!!.page)
+        return vm
+    }
+
+    @Test
+    fun `rule 10 - back on a page saved before, after another page was written and its sending failed`() = main.runTest {
+        val progress = history()
+        val vm = savedOnPage1(progress)
+        putsFail = true
+        vm.onPageChanged(2)
+        withTimeout(10_000) { while (progress.get(ID)!!.page != 2 || 3 !in progressPuts) delay(10) }
+        delay(100)
+        vm.onPageChanged(1)
+        close(vm)
+        awaitRow(progress, 1)
+    }
+
+    @Test
+    fun `rule 10 - back on a page saved before, while another page is still being sent`() = main.runTest {
+        val progress = history()
+        val vm = savedOnPage1(progress)
+        val latch = CountDownLatch(1)
+        heldPut = 3 to latch
+        try {
+            vm.onPageChanged(2)
+            withTimeout(10_000) { while (3 !in progressPuts) delay(10) }
+            assertEquals(2, progress.get(ID)!!.page)
+            vm.onPageChanged(1)
+            close(vm)
+            awaitRow(progress, 1)
+        } finally {
+            latch.countDown()
+        }
+    }
+
+    @Test
+    fun `rule 10 - a slow save that ends after a newer one does not count as the last`() = main.runTest {
+        val progress = history()
+        val vm = savedOnPage1(progress)
+        progressPuts.clear()
+        val latch = CountDownLatch(1)
+        heldPut = 2 to latch
+        try {
+            vm.setReadingModeOverride(null) // saves page 1 again, and turning the page does not cancel it
+            withTimeout(10_000) { while (2 !in progressPuts) delay(10) }
+            vm.onPageChanged(2)
+            withTimeout(10_000) { while (3 !in progressPuts) delay(10) }
+            delay(100)
+            vm.onPageChanged(1)
+        } finally {
+            latch.countDown()
+        }
+        delay(100)
+        close(vm)
+        awaitRow(progress, 1)
+    }
+
+    @Test
+    fun `rule 10 - a row replaced by a sync yields to a page turned here, not to closing alone`() = main.runTest {
+        for (turned in listOf(true, false)) {
+            val progress = history()
+            val vm = savedOnPage1(progress)
+            progress.record(ID, "t", 2, 3) // the sync brought a newer row
+            if (turned) {
+                vm.onPageChanged(2)
+                vm.onPageChanged(1)
+            }
+            close(vm)
+            delay(500)
+            assertEquals(if (turned) 1 else 2, progress.get(ID)!!.page)
+        }
     }
 
     @Test

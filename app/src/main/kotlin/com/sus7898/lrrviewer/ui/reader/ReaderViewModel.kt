@@ -14,6 +14,7 @@ import com.sus7898.lrrviewer.data.continuousToggle
 import com.sus7898.lrrviewer.data.isContinuous
 import com.sus7898.lrrviewer.data.prefetchCount
 import com.sus7898.lrrviewer.data.resumePage
+import com.sus7898.lrrviewer.data.runCatchingCancellable
 import com.sus7898.lrrviewer.data.ReadingProgressRepository
 import com.sus7898.lrrviewer.data.WriteAccess
 import com.sus7898.lrrviewer.data.api.Archive
@@ -108,8 +109,14 @@ class ReaderViewModel(
     private val sizeRequests = HashSet<Int>()
     private var nextLoaded = false
 
-    /** The page last saved everywhere it belongs (this device, and the server when it takes progress). */
+    /**
+     * The page whose saving is complete (this device, and the server when it takes progress), null as soon as anything was
+     * written or the page was turned after that ([progressChanged]). Only then may closing the reader skip the save.
+     */
     private var savedPage: Int? = null
+
+    /** Counts what outdates a running save: a save that was overtaken must not set [savedPage]. */
+    private var progressChanges = 0
     private var localWriteFailed = false
 
     /** The page list has been shown once: later loads (refresh, retry) stay on the current page. */
@@ -143,6 +150,7 @@ class ReaderViewModel(
                     throw LrrException.HttpError(200, "이 아카이브에서 이미지를 찾지 못했습니다. 서버에서 파일을 확인하거나 '서버 재추출'을 시도하세요.")
                 }
                 val start = resolveStartPage(pages.size, local?.page)
+                if (pages.size != _state.value.pageCount) progressChanged() // the saved row has the old page count
                 prefetched.clear()
                 sizeRequests.clear()
                 _state.update {
@@ -212,6 +220,7 @@ class ReaderViewModel(
     fun onPageChanged(index: Int) {
         if (index !in _state.value.pages.indices) return
         if (index == _state.value.currentPage && progressJob != null) return
+        if (index != _state.value.currentPage) progressChanged()
         _state.update { it.copy(currentPage = index) }
         saved[KEY_PAGE] = index
         prefetchAround(index)
@@ -223,37 +232,47 @@ class ReaderViewModel(
         }
     }
 
+    private fun progressChanged(): Int {
+        savedPage = null
+        return ++progressChanges
+    }
+
     private suspend fun persistProgress(index: Int) {
         val s = _state.value
         if (s.pages.isEmpty()) return
-        writeLocally { deps.progress.record(arcId, s.title, index, s.pageCount) }
+        val change = progressChanged() // before the write: it counts even when the rest fails or is cancelled
+        val savedHere = writeLocally { deps.progress.record(arcId, s.title, index, s.pageCount) }
         val settings = deps.settings.value
         if (settings.clearNewOnRead && archive?.isnew == true && !clearedNew) {
             clearedNew = true
-            runCatching { deps.api.clearNew(arcId) }
+            runCatchingCancellable { deps.api.clearNew(arcId) }
         }
         val done = when {
             !settings.syncProgress -> true
-            tracksProgress() -> runCatching { deps.api.updateProgress(arcId, index + 1) }.isSuccess
+            tracksProgress() -> runCatchingCancellable { deps.api.updateProgress(arcId, index + 1) }.isSuccess
             else -> serverTracksProgress != null // null: the server did not say, so this page may still have to be sent
         }
-        if (done) savedPage = index
+        if (savedHere && done && change == progressChanges) savedPage = index
     }
 
     /** Whether the server stores progress. Asked again while unknown: one failed request must not end the saving for this book. */
     private suspend fun tracksProgress(): Boolean {
         serverTracksProgress?.let { return it }
         val server = deps.settings.value.serverUrl
-        val info = runCatching { deps.api.info() }.getOrNull() ?: return false
+        val info = runCatchingCancellable { deps.api.info() }.getOrNull() ?: return false
         deps.access.onServerInfo(server, info)
         serverTracksProgress = info.server_tracks_progress
         return info.server_tracks_progress
     }
 
-    /** A full disk or a damaged database must not close the book: an uncaught SQLiteException here would end the process. */
-    private suspend fun writeLocally(write: suspend () -> Unit) {
+    /**
+     * False when [write] failed. A full disk or a damaged database must not close the book: an uncaught SQLiteException here
+     * would end the process.
+     */
+    private suspend fun writeLocally(write: suspend () -> Unit): Boolean {
         try {
             write()
+            return true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -261,6 +280,7 @@ class ReaderViewModel(
                 localWriteFailed = true
                 _state.update { it.copy(message = "기기에 읽은 위치를 저장하지 못했습니다. 저장 공간을 확인하세요.") }
             }
+            return false
         }
     }
 
@@ -315,8 +335,8 @@ class ReaderViewModel(
         progressJob?.cancel()
         val index = _state.value.currentPage
         if (_state.value.pages.isEmpty()) return
-        // Nothing left to save when the page was saved before. This reader may have been covered for a while (its details, and
-        // from there the same book again), and its page is then the older one.
+        // Nothing left to save when the page was saved and nothing happened since. This reader may have been covered for a while (its
+        // details, and from there the same book again), and its page is then the older one.
         if (savedPage == index) {
             deps.onClosed(arcId)
             return
