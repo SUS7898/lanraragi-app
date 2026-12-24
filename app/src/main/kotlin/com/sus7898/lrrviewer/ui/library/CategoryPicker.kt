@@ -25,7 +25,7 @@ class CategoryPicker(
     private val api: LrrApi,
     private val favorites: FavoritesRepository,
     private val access: WriteAccess,
-    /** One line for the snackbar. */
+    /** One line for the snackbar: a change that failed after the dialog was closed. */
     private val notify: (String) -> Unit,
     /** The complete category list, read or changed here. */
     private val onCategoriesChanged: (List<Category>) -> Unit = {},
@@ -39,6 +39,8 @@ class CategoryPicker(
         /** Ids of the categories being changed. */
         val busy: Set<String> = emptySet(),
         val creating: Boolean = false,
+        /** Why the last change was not made; shown in the dialog, which covers the snackbar. */
+        val failure: String? = null,
     )
 
     private val _state = MutableStateFlow<PickerState?>(null)
@@ -82,41 +84,42 @@ class CategoryPicker(
         scope.launch { setMember(s.arcid, categoryId, member = s.arcid !in category.archives) }
     }
 
-    /** Creates a static category with the open archive in it; a name that exists already is used as it is. */
-    fun create(name: String) {
+    /**
+     * Creates a static category with the open archive in it; a name that exists already is used as it is. [onDone] only when
+     * that worked: until then the dialog keeps the typed name.
+     */
+    fun create(name: String, onDone: () -> Unit = {}) {
         val s = _state.value ?: return
         val wanted = name.trim()
         if (wanted.isEmpty() || s.creating || s.loading || blocked()) return
         scope.launch {
-            val existing = s.categories.firstOrNull { it.name == wanted }
-            if (existing != null) {
-                if (s.arcid !in existing.archives) setMember(s.arcid, existing.id, member = true)
-                return@launch
-            }
-            updateIfOpen(s.arcid) { it.copy(creating = true) }
+            updateIfOpen(s.arcid) { it.copy(creating = true, failure = null) }
             try {
-                val id = api.createCategory(wanted)
-                publish(all + Category(id = id, name = wanted))
-                setMember(s.arcid, id, member = true)
+                val existing = s.categories.firstOrNull { it.name == wanted }
+                val id = existing?.id ?: api.createCategory(wanted).also { publish(all + Category(id = it, name = wanted)) }
+                if (existing?.archives.orEmpty().contains(s.arcid) || setMember(s.arcid, id, member = true)) onDone()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                notify("카테고리 만들기 실패: ${e.userMessage()}")
+                fail(s.arcid, "카테고리 만들기 실패: ${e.userMessage()}")
             } finally {
                 updateIfOpen(s.arcid) { it.copy(creating = false) }
             }
         }
     }
 
-    private suspend fun setMember(arcid: String, categoryId: String, member: Boolean) {
-        updateIfOpen(arcid) { it.copy(busy = it.busy + categoryId) }
+    /** False when it failed. */
+    private suspend fun setMember(arcid: String, categoryId: String, member: Boolean): Boolean {
+        updateIfOpen(arcid) { it.copy(busy = it.busy + categoryId, failure = null) }
         try {
             if (member) api.addToCategory(categoryId, arcid) else api.removeFromCategory(categoryId, arcid)
             publish(all.map { c -> if (c.id != categoryId) c else c.copy(archives = if (member) (c.archives + arcid).distinct() else c.archives - arcid) })
+            return true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            notify("카테고리 변경 실패: ${e.userMessage()}")
+            fail(arcid, "카테고리 변경 실패: ${e.userMessage()}")
+            return false
         } finally {
             updateIfOpen(arcid) { it.copy(busy = it.busy - categoryId) }
         }
@@ -132,8 +135,12 @@ class CategoryPicker(
 
     private fun blocked(): Boolean {
         if (access.allowed) return false
-        notify(WriteAccess.NEEDS_KEY)
+        _state.update { it?.copy(failure = WriteAccess.NEEDS_KEY) }
         return true
+    }
+
+    private fun fail(arcid: String, line: String) {
+        if (_state.value?.arcid == arcid) updateIfOpen(arcid) { it.copy(failure = line) } else notify(line)
     }
 
     private fun updateIfOpen(arcid: String, f: (PickerState) -> PickerState) =

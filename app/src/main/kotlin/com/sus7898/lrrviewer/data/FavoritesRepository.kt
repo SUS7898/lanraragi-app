@@ -3,6 +3,7 @@ package com.sus7898.lrrviewer.data
 import com.sus7898.lrrviewer.data.api.Category
 import com.sus7898.lrrviewer.data.api.LrrApi
 import com.sus7898.lrrviewer.data.api.LrrException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -44,10 +45,12 @@ class FavoritesRepository(
         } catch (e: LrrException.HttpError) {
             if (e.code == 404) _state.update { it.copy(supported = false, loaded = true) }
             return
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             return
         }
-        val cats = categories ?: runCatching { api.categories() }.getOrNull() ?: return
+        val cats = categories ?: runCatchingCancellable { api.categories() }.getOrNull() ?: return
         val linked = cats.firstOrNull { it.id == linkId }
         _state.value = State(categoryId = linkId, ids = linked?.archives?.toSet().orEmpty(), supported = true, loaded = true)
     }

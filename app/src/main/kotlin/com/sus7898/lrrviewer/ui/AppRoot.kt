@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.dropUnlessResumed
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -36,6 +37,7 @@ import com.sus7898.lrrviewer.ui.home.HomeScreen
 import com.sus7898.lrrviewer.ui.library.LibraryRequest
 import com.sus7898.lrrviewer.ui.reader.ReaderScreen
 import com.sus7898.lrrviewer.ui.settings.CategoryOrderScreen
+import com.sus7898.lrrviewer.ui.settings.METERED_UPDATE_TEXT
 import com.sus7898.lrrviewer.ui.settings.ServerScanScreen
 import com.sus7898.lrrviewer.ui.settings.ServerSetupScreen
 import com.sus7898.lrrviewer.update.UpdateManager
@@ -59,8 +61,8 @@ fun AppRoot(graph: AppGraph, settings: AppSettings) {
     val startDestination: Any = remember { if (settings.isServerConfigured) HomeRoute else SetupRoute }
 
     // Back actions use dropUnlessResumed: a double tap or Esc pressed twice during the transition would pop the screen
-    // below as well, or leave an empty NavHost once the start destination is gone. Opening a reader uses launchSingleTop:
-    // a double tap would stack two readers, and closing the lower one later would save its old page over the newer one.
+    // below as well, or leave an empty NavHost once the start destination is gone. Opening a reader has the same check
+    // (ifResumed): a double tap would stack two readers, or close the one just opened and open it again (openReader).
     NavHost(navController = navController, startDestination = startDestination) {
         composable<SetupRoute> {
             ServerSetupScreen(
@@ -68,11 +70,11 @@ fun AppRoot(graph: AppGraph, settings: AppSettings) {
                 onDone = { navController.navigate(HomeRoute) { popUpTo<SetupRoute> { inclusive = true } } },
             )
         }
-        composable<HomeRoute> {
+        composable<HomeRoute> { entry ->
             HomeScreen(
                 graph = graph,
                 onOpenArchive = { id -> navController.navigate(ArchiveRoute(id)) },
-                onOpenReader = { id, page -> navController.navigate(ReaderRoute(id, page)) { launchSingleTop = true } },
+                onOpenReader = { id, page -> entry.ifResumed { navController.navigate(ReaderRoute(id, page)) { launchSingleTop = true } } },
                 onOpenCategoryOrder = { navController.navigate(CategoryOrderRoute) },
                 onOpenServerScan = { navController.navigate(ServerScanRoute) { launchSingleTop = true } },
             )
@@ -83,9 +85,9 @@ fun AppRoot(graph: AppGraph, settings: AppSettings) {
                 graph = graph,
                 id = route.id,
                 onBack = dropUnlessResumed { navController.popBackStack() },
-                onOpenReader = { page -> navController.openReader(route.id, page) },
+                onOpenReader = { page -> entry.ifResumed { navController.openReader(route.id, page) } },
                 onOpenArchive = { other -> navController.navigate(ArchiveRoute(other)) },
-                onReadArchive = { other, page -> navController.openReader(other, page) },
+                onReadArchive = { other, page -> entry.ifResumed { navController.openReader(other, page) } },
                 onOpenPages = { navController.navigate(PagesRoute(route.id)) },
                 onSearchTag = { tag ->
                     graph.pendingLibraryRequest.value = LibraryRequest.Search(tag, originArchiveId = route.id)
@@ -118,7 +120,7 @@ fun AppRoot(graph: AppGraph, settings: AppSettings) {
                 graph = graph,
                 id = route.id,
                 onBack = dropUnlessResumed { navController.popBackStack() },
-                onOpenReader = { page -> navController.openReader(route.id, page) },
+                onOpenReader = { page -> entry.ifResumed { navController.openReader(route.id, page) } },
             )
         }
         composable<ServerScanRoute> {
@@ -138,6 +140,11 @@ fun AppRoot(graph: AppGraph, settings: AppSettings) {
 
     AutoUpdateCheck(graph)
     UpdateDialogs(graph)
+}
+
+/** [dropUnlessResumed] for callbacks with arguments: nothing once this screen is on its way out. */
+private fun NavBackStackEntry.ifResumed(block: () -> Unit) {
+    if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) block()
 }
 
 /**
@@ -198,7 +205,7 @@ private fun UpdateDialogs(graph: AppGraph) {
         is UpdateManager.State.WaitingForWifi -> AlertDialog(
             onDismissRequest = { updater.dismiss() },
             title = { Text("새 버전 ${s.release.version}") },
-            text = { Text("지금은 모바일 데이터라 받지 않았습니다. Wi-Fi에서 받습니다: 연결한 뒤 설정 → 업데이트에서 받으세요.") },
+            text = { Text("$METERED_UPDATE_TEXT Wi-Fi 등 다른 연결에서 설정 → 업데이트의 \"업데이트 확인\", \"다운로드\"를 누르면 받습니다.") },
             confirmButton = { TextButton(onClick = { updater.download(s.release, force = true) }) { Text("그래도 받기") } },
             dismissButton = { TextButton(onClick = { updater.dismiss() }) { Text("나중에") } },
         )

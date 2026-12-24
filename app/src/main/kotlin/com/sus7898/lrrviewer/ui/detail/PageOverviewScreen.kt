@@ -20,11 +20,13 @@ import com.sus7898.lrrviewer.data.PageImageStore
 import com.sus7898.lrrviewer.data.ReadingProgressRepository
 import com.sus7898.lrrviewer.data.api.LrrApi
 import com.sus7898.lrrviewer.data.api.userMessage
+import com.sus7898.lrrviewer.data.runCatchingCancellable
 import com.sus7898.lrrviewer.ui.common.ErrorView
 import com.sus7898.lrrviewer.ui.common.LoadingView
 import com.sus7898.lrrviewer.ui.reader.PageThumbnailGrid
 import com.sus7898.lrrviewer.ui.reader.PageThumbnailSource
 import com.sus7898.lrrviewer.ui.reader.ThumbState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -63,7 +65,7 @@ class PageOverviewViewModel(
         viewModelScope.launch {
             _state.update { it.copy(loading = true, error = null) }
             try {
-                val title = runCatching { api.metadata(id) }.getOrNull()?.let { it.title.ifBlank { it.filename } }.orEmpty()
+                val title = runCatchingCancellable { api.metadata(id) }.getOrNull()?.let { it.title.ifBlank { it.filename } }.orEmpty()
                 var files = api.files(id)
                 if (files.pages.isEmpty() && files.job >= 0) {
                     // Older servers extract in the background first (same handling as the reader).
@@ -75,9 +77,11 @@ class PageOverviewViewModel(
                     }
                 }
                 val pages = api.resolvePages(files.pages)
-                val last = runCatching { progress.get(id)?.page }.getOrNull() ?: -1
+                val last = runCatchingCancellable { progress.get(id)?.page }.getOrNull() ?: -1
                 _state.update { it.copy(loading = false, extracting = false, title = title, pages = pages, lastReadPage = last) }
                 if (pages.isNotEmpty()) thumbnails.prepare(viewModelScope)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _state.update { it.copy(loading = false, extracting = false, error = e.userMessage()) }
             }

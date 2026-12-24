@@ -20,7 +20,7 @@ const val MAX_ROW_ASPECT = 50f
 /** Narrowest page of the horizontal strip, which is as high as the screen: a sliver, but there. */
 private const val MIN_STRIP_ASPECT = 0.02f
 
-/** More bands than this only come from a broken or hostile size (a 1 px wide page): shown as one cropped row. */
+/** More bands than this only come from a broken or hostile size (a 1 px wide page): shown as one row. */
 private const val MAX_TILES_PER_PAGE = 500
 
 /** Aspect of a page in the horizontal strip, kept within what Compose can lay out. */
@@ -41,7 +41,7 @@ sealed interface WebtoonItem {
         override val key: String get() = "${page}_0"
     }
 
-    /** Fits in one tile: rendered by Coil at the composable size. */
+    /** Fits in one tile: rendered by Coil at the composable size. A row wider than the page itself shows it whole, in the middle. */
     data class Whole(override val page: Int, val size: PageSize) : WebtoonItem {
         override val aspect: Float get() = size.aspect.coerceIn(MIN_ROW_ASPECT, MAX_ROW_ASPECT)
         override val key: String get() = "${page}_0"
@@ -61,7 +61,10 @@ sealed interface WebtoonItem {
     }
 }
 
-/** Builds the row list for [pageCount] pages from the sizes known so far. Narrow pages get lower bands ([MIN_ROW_ASPECT]). */
+/**
+ * Builds the row list for [pageCount] pages from the sizes known so far. Narrow pages get lower bands ([MIN_ROW_ASPECT]), but
+ * only pages that need bands at all: the region decoder reads no GIF, so a page that fits in one bitmap stays [WebtoonItem.Whole].
+ */
 fun buildWebtoonItems(pageCount: Int, sizes: Map<Int, PageSize>, maxTileHeight: Int = MAX_TILE_HEIGHT_PX): List<WebtoonItem> =
     buildList {
         for (page in 0 until pageCount) {
@@ -70,7 +73,7 @@ fun buildWebtoonItems(pageCount: Int, sizes: Map<Int, PageSize>, maxTileHeight: 
                 size == null || size.width <= 0 || size.height <= 0 -> add(WebtoonItem.Pending(page))
                 else -> {
                     val tileHeight = minOf(maxTileHeight, (size.width / MIN_ROW_ASPECT).toInt())
-                    val count = (size.height - 1) / tileHeight + 1
+                    val count = if (size.height <= maxTileHeight) 1 else (size.height - 1) / tileHeight + 1
                     if (count == 1 || count > MAX_TILES_PER_PAGE) add(WebtoonItem.Whole(page, size))
                     else for (i in 0 until count) {
                         val top = i * tileHeight

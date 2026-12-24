@@ -48,6 +48,17 @@ class WebtoonLayoutTest {
     }
 
     @Test
+    fun `a narrow page that fits in one bitmap is not split`() {
+        for ((w, h) in listOf(300 to 2000, 300 to 2048, 40 to 2000)) {
+            val item = buildWebtoonItems(1, mapOf(0 to PageSize(w, h))).single()
+            assertTrue("$w x $h", item is WebtoonItem.Whole)
+            assertTrue("$w x $h: ${item.aspect}", item.aspect >= MIN_ROW_ASPECT)
+        }
+        val tiles = buildWebtoonItems(1, mapOf(0 to PageSize(300, 2049))).filterIsInstance<WebtoonItem.Tile>()
+        assertEquals(listOf(1500, 549), tiles.map { it.height })
+    }
+
+    @Test
     fun `page to row mapping`() {
         val items = buildWebtoonItems(3, mapOf(1 to PageSize(800, 4100)))
         assertEquals(0, items.firstIndexOfPage(0))

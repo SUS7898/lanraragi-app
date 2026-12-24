@@ -27,6 +27,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** docs/design/2026-12-bundle-b.md B4, "카테고리에 추가…". */
 class CategoryPickerTest {
@@ -41,6 +43,7 @@ class CategoryPickerTest {
     private val published = CopyOnWriteArrayList<List<Category>>()
     @Volatile private var listCode = 200
     @Volatile private var writeCode = 200
+    @Volatile private var heldWrites: CountDownLatch? = null
 
     @Before
     fun setUp() {
@@ -49,6 +52,7 @@ class CategoryPickerTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val url = request.requestUrl!!
                 requests += "${request.method} ${url.encodedPath}"
+                if (request.method != "GET") heldWrites?.await(10, TimeUnit.SECONDS)
                 return when {
                     url.encodedPath == "/api/categories/bookmark_link" -> MockResponse().setBody("""{"category_id":"SET_FAV","success":1}""")
                     request.method != "GET" && writeCode != 200 -> MockResponse().setResponseCode(writeCode).setBody("""{"error":"no"}""")
@@ -134,13 +138,42 @@ class CategoryPickerTest {
         val p = opened()
         writeCode = 423
         p.toggle("SET_A")
-        withTimeout(5_000) { while (lines.isEmpty()) delay(10) }
+        withTimeout(5_000) { p.state.first { it!!.failure?.startsWith("카테고리 변경 실패") == true } }
         p.settled()
-        assertTrue(lines.single(), lines.single().startsWith("카테고리 변경 실패"))
         assertTrue("x" !in p.members("SET_A"))
-        p.create("Later")
-        withTimeout(5_000) { while (lines.size < 2) delay(10) }
-        assertTrue(lines.last(), lines.last().startsWith("카테고리 만들기 실패"))
+        assertEquals("shown in the dialog, not behind it", emptyList<String>(), lines.toList())
+    }
+
+    @Test
+    fun `a failed creation keeps the name, a later success gives it back`() = runBlocking<Unit> {
+        val p = opened()
+        val done = CopyOnWriteArrayList<String>()
+        writeCode = 423
+        p.create("Later") { done += "first" }
+        withTimeout(5_000) { p.state.first { it!!.failure?.startsWith("카테고리 만들기 실패") == true && !it.creating } }
+        assertEquals(emptyList<String>(), done.toList())
+        writeCode = 200
+        p.create("Later") { done += "second" }
+        withTimeout(5_000) { while (done.isEmpty()) delay(10) }
+        p.settled()
+        assertEquals(listOf("second"), done.toList())
+        assertNull(p.state.value!!.failure)
+        assertTrue("x" in p.members("SET_NEW"))
+    }
+
+    @Test
+    fun `a change that fails after the dialog was closed goes to the snackbar`() = runBlocking<Unit> {
+        val p = opened()
+        val latch = CountDownLatch(1)
+        heldWrites = latch
+        writeCode = 423
+        p.toggle("SET_A")
+        withTimeout(5_000) { while ("PUT /api/categories/SET_A/x" !in requests) delay(10) }
+        p.close()
+        latch.countDown()
+        withTimeout(5_000) { while (lines.isEmpty()) delay(10) }
+        assertTrue(lines.single(), lines.single().startsWith("카테고리 변경 실패"))
+        assertNull(p.state.value)
     }
 
     @Test
@@ -149,7 +182,7 @@ class CategoryPickerTest {
         val p = opened()
         p.toggle("SET_A")
         p.create("Later")
-        assertEquals(listOf(WriteAccess.NEEDS_KEY, WriteAccess.NEEDS_KEY), lines.toList())
+        assertEquals(WriteAccess.NEEDS_KEY, p.state.value!!.failure)
         delay(100)
         assertTrue(requests.none { !it.startsWith("GET") })
     }

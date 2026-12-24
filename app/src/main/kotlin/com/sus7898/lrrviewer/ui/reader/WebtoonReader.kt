@@ -320,7 +320,8 @@ private fun WholePage(url: String, aspect: Float) {
     SubcomposeAsyncImage(
         model = request,
         contentDescription = null,
-        contentScale = ContentScale.FillWidth,
+        // Not FillWidth: a very narrow page gets a row wider than itself (MIN_ROW_ASPECT), and its lower part would be cut off.
+        contentScale = ContentScale.Fit,
         modifier = Modifier.fillMaxWidth().aspectRatio(aspect),
         loading = {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Color.White) }

@@ -11,6 +11,7 @@ import com.sus7898.lrrviewer.data.api.Archive
 import com.sus7898.lrrviewer.data.api.LrrApi
 import com.sus7898.lrrviewer.data.api.TankoubonFull
 import com.sus7898.lrrviewer.data.api.userMessage
+import com.sus7898.lrrviewer.data.runCatchingCancellable
 import com.sus7898.lrrviewer.ui.library.ArchiveQuickController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -99,8 +100,8 @@ class ArchiveDetailViewModel(
     fun refreshProgress() {
         if (id.startsWith("TANK_")) return
         viewModelScope.launch {
-            val local = runCatching { progress.get(id) }.getOrNull()
-            val server = runCatching { api.metadata(id) }.getOrNull()
+            val local = runCatchingCancellable { progress.get(id) }.getOrNull()
+            val server = runCatchingCancellable { api.metadata(id) }.getOrNull()
             _state.update { it.copy(localPage = local?.page, archive = server ?: it.archive) }
         }
     }
@@ -147,10 +148,10 @@ class ArchiveDetailViewModel(
     fun forceReextract() {
         viewModelScope.launch {
             _state.update { it.copy(busy = true) }
-            runCatching { api.files(id, force = true) }
+            runCatchingCancellable { api.files(id, force = true) }
                 .onSuccess {
                     // The page list (and therefore the cached page sizes) may change after a re-extraction.
-                    runCatching { pageInfo.clear(id) }
+                    runCatchingCancellable { pageInfo.clear(id) }
                     _state.update { it.copy(message = "서버에 재추출을 요청했습니다.") }
                 }
                 .onFailure { e -> _state.update { it.copy(message = e.userMessage()) } }

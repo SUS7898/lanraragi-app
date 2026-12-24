@@ -10,6 +10,7 @@ import com.sus7898.lrrviewer.data.ReadingMode
 import com.sus7898.lrrviewer.data.ReadingProgress
 import com.sus7898.lrrviewer.data.ReadingProgressRepository
 import com.sus7898.lrrviewer.data.SettingsRepository
+import com.sus7898.lrrviewer.data.runCatchingCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -190,7 +191,7 @@ class SyncManager(
     /** Lifecycle-triggered sync: silent no-op when nothing is linked, never throws. */
     suspend fun syncIfLinked() {
         if (!settings.current().isSyncLinked || _status.value is Status.Running) return
-        runCatching { syncNow() }
+        runCatchingCancellable { syncNow() }
     }
 
     private suspend fun runReporting(block: suspend () -> String): String = mutex.withLock {

@@ -37,10 +37,7 @@ fun CategoryPickerDialog(picker: CategoryPicker) {
     val state by picker.state.collectAsStateWithLifecycle()
     val s = state ?: return
     var name by rememberSaveable(s.arcid) { mutableStateOf("") }
-    val create = {
-        picker.create(name)
-        name = ""
-    }
+    val create = { picker.create(name) { name = "" } }
     AlertDialog(
         onDismissRequest = picker::close,
         title = { Text("카테고리") },
@@ -85,6 +82,7 @@ fun CategoryPickerDialog(picker: CategoryPicker) {
                             )
                             TextButton(onClick = create, enabled = name.isNotBlank() && !s.creating) { Text("만들기") }
                         }
+                        s.failure?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                     }
                 }
             }

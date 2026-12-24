@@ -19,6 +19,9 @@ import com.sus7898.lrrviewer.ui.common.rememberResumeTick
 import com.sus7898.lrrviewer.update.UpdateManager
 import kotlinx.coroutines.launch
 
+/** The download did not start ([UpdateManager.State.WaitingForWifi]). It does not start by itself later: say what to press. */
+const val METERED_UPDATE_TEXT = "데이터 요금이 부과될 수 있는 연결(모바일 데이터·테더링·일부 VPN)이라 받지 않았습니다."
+
 @Composable
 fun UpdateSection(graph: AppGraph, settings: AppSettings) {
     val updater = graph.updater
@@ -46,7 +49,7 @@ fun UpdateSection(graph: AppGraph, settings: AppSettings) {
     ) { v -> scope.launch { graph.settings.edit { it.copy(autoCheckUpdates = v) } } }
     SwitchRow(
         title = "Wi-Fi에서만 업데이트 받기",
-        subtitle = "모바일 데이터에서는 새 버전을 알리기만 합니다",
+        subtitle = "데이터 요금이 부과될 수 있는 연결(모바일 데이터·테더링·일부 VPN)에서는 새 버전을 알리기만 합니다",
         checked = settings.updateOnUnmeteredOnly,
     ) { v -> scope.launch { graph.settings.edit { it.copy(updateOnUnmeteredOnly = v) } } }
     ListItem(
@@ -88,7 +91,10 @@ fun UpdateSection(graph: AppGraph, settings: AppSettings) {
             }
 
             is UpdateManager.State.WaitingForWifi -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("새 버전 ${s.release.version}: 지금은 모바일 데이터라 받지 않았습니다. Wi-Fi에서 받습니다.", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "새 버전 ${s.release.version}: $METERED_UPDATE_TEXT Wi-Fi 등 다른 연결에서 \"다운로드\"를 누르면 받습니다.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { updater.download(s.release) }) { Text("다운로드") }
                     TextButton(onClick = { updater.download(s.release, force = true) }) { Text("그래도 받기") }
