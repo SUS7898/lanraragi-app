@@ -195,7 +195,8 @@ class ArchiveQuickControllerTest {
     @Test
     fun `consuming an older notice keeps the newer one`() = runBlocking<Unit> {
         val c = controller()
-        val n = completeX(c)
+        val n = completeX(c) // closes the sheet
+        c.open("x", row = progress.get("x")!!)
         c.removeProgress()
         val newer = withTimeout(5_000) { c.notice.first { it != null && it.id != n.id }!! }
         c.consumeNotice(n.id)

@@ -61,21 +61,28 @@ app/src/main/kotlin/com/sus7898/lrrviewer/
   data/FavoritesRepository.kt        즐겨찾기 = 서버 북마크 카테고리(멤버 집합 공유, 🔑 토글)
   CrashLog.kt                        마지막 미처리 예외를 files/crash/에 저장 (설정 → 정보)
   AppLock.kt, ui/lock/LockScreen.kt  앱 잠금 상태·BiometricPrompt 잠금 화면 (MainActivity는 FragmentActivity), 설정 SecuritySection
-  data/sync/SyncModel.kt, SyncManager.kt  기기 간 동기화 파일(SAF) — 스냅샷·병합 규칙(SyncMerge, 순수 함수)·백업. 설정 화면 SyncSection
+  data/sync/SyncModel.kt, SyncManager.kt  기기 간 동기화 파일(SAF) — 스냅샷·병합 규칙(SyncMerge, 순수 함수)·백업, BoundedRead.kt(파일 5MB 상한). 설정 화면 SyncSection
+  data/WriteAccess.kt                서버에 쓸 수 있는가(키 있음 || 비밀번호 없는 서버) — 모든 쓰기 화면이 이것만 본다 · data/ChangedArchives.kt 닫힌 책 → 서재가 그 카드만 다시 읽음
+  data/NextArchiveResolver.kt        다음 권/다음 작품: 묶음 순서 → 제목 번호(data/SeriesTitle.kt, 순수 함수) → readerQueue
+  data/NetworkStatus.kt, NetworkMeter.kt  재시도 중 표시(loadingText) · 종량제 네트워크 판별(주입)
+  data/RetryInterceptor.kt           설정한 서버로 가는 GET만 1초·3초 뒤 최대 2번 재시도
+  data/PluginResultFilter.kt         플러그인 결과에서 rating:/date_added: 제외, 길이 상한
   data/PageExport.kt                 페이지 공유(FileProvider cache/share/)·저장(MediaStore)
   data/PageImageStore.kt             페이지 파일 = Coil 디스크 캐시: 프리페치(DiskOnlyDecoder)·치수(inJustDecodeBounds)·영역 디코딩(타일 LRU)
-  data/SingleFlightInterceptor.kt    같은 URL의 Coil 요청을 한 번에 하나씩(중복 다운로드·telephoto 캐시 경합 방지)
+  data/SingleFlightInterceptor.kt    같은 URL의 Coil 요청을 한 번에 하나씩(중복 다운로드·telephoto 캐시 경합 방지) + 미리 받기 동시 2개(PageRequestQueue)
   data/PageInfoRepository.kt         페이지 치수 캐시 (Room page_info) — 웹툰 타일링·모드 제안·(향후) 양면 보기의 기반
   data/api/LrrApi.kt           LANraragi API 클라이언트 (OkHttp + kotlinx.serialization)
   data/api/Models.kt           Archive/ServerInfo/… (관대한 파싱)
   data/api/LenientSerializers.kt  "" / "3" / null / "none" 모두 허용하는 직렬화기
   data/api/LrrUrls.kt          베이스 URL 정규화, 페이지 경로 → 절대 URL(서브패스 대응)
   data/api/LrrAuthInterceptor.kt  Authorization: Bearer base64(apiKey) (서버 호스트에만), HTTP 차단 옵션
+  data/api/ServerGuardInterceptor.kt  네트워크 인터셉터: 다른 호스트·https→http 리다이렉트 거부 · data/api/BoundedBody.kt 응답 크기 상한
   update/UpdateManager.kt      GitHub Releases 확인 → 다운로드(SHA-256) → 서명 인증서 검증 → PackageInstaller
   update/InstallResultReceiver.kt  설치 세션 결과 수신(사용자 확인 화면 띄움)
   ui/AppRoot.kt                타입 안전 라우트(SetupRoute/HomeRoute/ArchiveRoute/ReaderRoute) + 자동 업데이트 다이얼로그
+  ui/library/ArchiveQuickController.kt + ArchiveQuickSheet.kt(빠른 메뉴, 서재·기록·묶음 상세 공용), CategoryPicker.kt + CategoryPickerDialog.kt("카테고리에 추가…")
   ui/home/, ui/library/, ui/history/, ui/detail/, ui/settings/ (CategoryOrderScreen = 드래그 순서 편집, sh.calvin.reorderable)
-  ui/reader/ReaderScreen.kt    호스트(크롬·시스템 UI·키·밝기·다음 작품 카드) / PagedReader.kt(+SpreadLayout.kt 양면 묶음) / WebtoonReader.kt(+WebtoonLayout.kt 행·타일 계산, 레이아웃 줌) / HorizontalStripReader.kt(가로 연속) / PageThumbnails.kt(썸네일 소스·격자, detail/PageOverviewScreen과 공유) / ReaderGestures.kt / ReaderFilter.kt(색 필터 ColorMatrix 레이어) / ReaderViewModel.kt(Deps, readerQueue → nextArchive)
+  ui/reader/ReaderScreen.kt    호스트(크롬·시스템 UI·키·밝기·다음 작품 카드) / PagedReader.kt(+SpreadLayout.kt 양면 묶음) / WebtoonReader.kt(+WebtoonLayout.kt 행·타일 계산, 레이아웃 줌) / HorizontalStripReader.kt(가로 연속) / PageThumbnails.kt(썸네일 소스·격자, detail/PageOverviewScreen과 공유) / ReaderGestures.kt / ReaderFlow.kt(넘김 단계·끝에서의 동작 endAction·손가락 판별 DragWatcher) / ReaderFilter.kt(색 필터 ColorMatrix 레이어) / ReaderViewModel.kt(Deps, nextArchive는 NextArchiveResolver)
 app/src/test/…                 JVM 단위 테스트(MockWebServer 포함)
 scripts/smoke/                 릴리스 전 런타임 점검: 모의 LANraragi 서버 + adb 구동(키·휠·가상 Rii·회전·깨진 페이지·경합), README 참조
 .github/workflows/ci.yml       테스트·린트·디버그 APK
