@@ -21,7 +21,7 @@ GitHub Releases 기반 자체 업데이트, CI에서 서명·보안 스캔.
 - 평점은 서버 태그 `rating:N`, 즐겨찾기는 서버 북마크 카테고리다. 별점 쓰기는 `LrrApi.setRating()`만 쓴다(메타데이터 PUT은 덮어쓰기 API).
 - 동기화 대상 설정을 추가하면 `SyncedSettings`(from/applyTo)에도 넣는다. 기기별·비밀 값(서버 주소, API 키, 평문 HTTP 허용, 밝기, 격자 너비, 잠금)은 넣지 않는다.
 - 리더의 창 상태(밝기·화면 켜짐·컷아웃·회전·키 활성)는 세션 효과 한 곳에서 ref-count로 복구한다(`ReaderKeyEvents.enterReader/exitReader`). 설정별 효과에 onDispose 복구를 다시 넣지 말 것.
-- `pointerInput(Unit)` 안에서 쓰는 콜백·목록은 `rememberUpdatedState`로 최신 값을 읽는다. 코루틴의 `catch (e: Exception)`은 `CancellationException`을 먼저 다시 던진다.
+- `pointerInput(Unit)` 안에서 쓰는 콜백·목록은 `rememberUpdatedState`로 최신 값을 읽는다. 코루틴의 `catch (e: Exception)`은 `CancellationException`을 먼저 다시 던진다(suspend 코드의 `runCatching` 대신 `data/Cancellation.kt`의 `runCatchingCancellable`).
 - 클래스 속성은 전부 `init` 블록보다 위에 선언한다. `viewModelScope`는 `Main.immediate`라 `init`의 `launch`가 그 자리에서 실행되고, 아래쪽 속성은 아직 null이다(§I-1). ViewModel을 추가하면 생성자를 실제로 돌리는 테스트도 함께 둔다.
 - `SavedStateHandle` 키는 `ui/AppRoot.kt` 라우트의 인자 이름(`id`, `page` 등)과 같으면 안 되고, ViewModel 생성 테스트의 핸들에는 라우트 인자를 미리 넣는다(내비게이션이 그렇게 채워 준다, §K-12).
 - 릴리스 태그 전에 R8이 적용된 APK로 `scripts/smoke`(README 참조)를 돌린다. CI는 컴파일·단위 테스트·린트까지만 검증한다(v0.1.7이 이 때문에 리더를 열면 죽는 채로 나갔다, §I-1. 에뮬레이터 함정은 §F-7). 에뮬레이터와 Gradle을 동시에 돌리지 않는다(메모리).
@@ -65,7 +65,7 @@ app/src/main/kotlin/com/sus7898/lrrviewer/
   data/WriteAccess.kt                서버에 쓸 수 있는가(키 있음 || 비밀번호 없는 서버) — 모든 쓰기 화면이 이것만 본다 · data/ChangedArchives.kt 닫힌 책 → 서재가 그 카드만 다시 읽음
   data/NextArchiveResolver.kt        다음 권/다음 작품: 묶음 순서 → 제목 번호(data/SeriesTitle.kt, 순수 함수) → readerQueue
   data/NetworkStatus.kt, NetworkMeter.kt  재시도 중 표시(loadingText) · 종량제 네트워크 판별(주입)
-  data/RetryInterceptor.kt           설정한 서버로 가는 GET만 1초·3초 뒤 최대 2번 재시도
+  data/RetryInterceptor.kt           설정한 서버로 가는 GET만 1초·3초 뒤 최대 2번 재시도 · data/Cancellation.kt runCatchingCancellable(취소를 삼키지 않는 runCatching)
   data/PluginResultFilter.kt         플러그인 결과에서 rating:/date_added: 제외, 길이 상한
   data/PageExport.kt                 페이지 공유(FileProvider cache/share/)·저장(MediaStore)
   data/PageImageStore.kt             페이지 파일 = Coil 디스크 캐시: 프리페치(DiskOnlyDecoder)·치수(inJustDecodeBounds)·영역 디코딩(타일 LRU)
