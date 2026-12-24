@@ -88,6 +88,7 @@ fun LibraryScreen(
     val state by vm.state.collectAsStateWithLifecycle()
     val settings by graph.settingsState.collectAsStateWithLifecycle()
     val manualOrder by graph.categoryOrder.order.collectAsStateWithLifecycle(initialValue = emptyList())
+    val network by graph.networkStatus.collectAsStateWithLifecycle()
     val pendingRequest by graph.pendingLibraryRequest.collectAsStateWithLifecycle()
     val focusManager = LocalFocusManager.current
     val gridState = rememberLazyGridState()
@@ -264,12 +265,12 @@ fun LibraryScreen(
 
             PullToRefreshBox(
                 isRefreshing = state.refreshing,
-                onRefresh = { vm.refresh() },
+                onRefresh = { vm.refreshAll() },
                 modifier = Modifier.weight(1f),
             ) {
                 when {
-                    state.loading && state.items.isEmpty() -> LoadingView(message = "서재를 불러오는 중…")
-                    state.items.isEmpty() && state.error != null -> ErrorView(state.error!!, onRetry = { vm.refresh() })
+                    state.loading && state.items.isEmpty() -> LoadingView(message = network.loadingText("서재를 불러오는 중…"))
+                    state.items.isEmpty() && state.error != null -> ErrorView(state.error!!, onRetry = { vm.refreshAll() })
                     state.items.isEmpty() && state.hasActiveFilters -> EmptyView("조건에 맞는 항목이 없습니다 (뒤로 가기: 이전 보기 / 필터 초기화)")
                     // An empty library: new files may not have been picked up by the server yet.
                     state.items.isEmpty() -> Column(
@@ -329,6 +330,14 @@ fun LibraryScreen(
                             item(span = { GridItemSpan(maxLineSpan) }) {
                                 Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                                     CircularProgressIndicator()
+                                }
+                            }
+                        }
+                        state.loadMoreError?.let { message ->
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "load_more_error") {
+                                Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("더 불러오지 못했습니다. $message", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                                    TextButton(onClick = vm::retryLoadMore) { Text("다시 시도") }
                                 }
                             }
                         }

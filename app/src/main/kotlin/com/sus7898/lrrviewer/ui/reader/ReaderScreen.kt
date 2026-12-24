@@ -87,6 +87,7 @@ fun ReaderScreen(graph: AppGraph, arcId: String, startPage: Int, onBack: () -> U
     }
     val state by vm.state.collectAsStateWithLifecycle()
     val settings by graph.settingsState.collectAsStateWithLifecycle()
+    val network by graph.networkStatus.collectAsStateWithLifecycle()
     val readingMode = state.readingModeOverride ?: settings.readingMode
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
@@ -291,7 +292,7 @@ fun ReaderScreen(graph: AppGraph, arcId: String, startPage: Int, onBack: () -> U
     ) {
         Box(Modifier.fillMaxSize().readerColorFilter(settings.colorFilter)) {
             when {
-                state.loading -> ReaderLoading(if (state.extracting) "서버에서 아카이브 압축을 푸는 중…" else "불러오는 중…")
+                state.loading -> ReaderLoading(network.loadingText(if (state.extracting) "서버에서 아카이브 압축을 푸는 중…" else "불러오는 중…"))
                 state.error != null -> Column(Modifier.fillMaxSize()) {
                     ErrorView(state.error!!, modifier = Modifier.weight(1f), onRetry = { vm.load() })
                     TextButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 32.dp)) { Text("돌아가기") }

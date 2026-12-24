@@ -1,8 +1,12 @@
 package com.sus7898.lrrviewer.data.api
 
 import com.sus7898.lrrviewer.data.AppSettings
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -13,6 +17,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -57,11 +62,31 @@ class LrrApi(
 
     // ------------------------------------------------------------------ transport
 
+    /**
+     * `execute()`, not `enqueue()`: queued calls would share the five connections per host with the images. A cancelled
+     * coroutine cancels its GET, so a screen that is gone does not keep retrying (RetryInterceptor). Writes always run to
+     * the end once started.
+     */
     private suspend fun fetchText(request: Request): String = withContext(Dispatchers.IO) {
-        client.newCall(request).execute().use { response ->
-            val body = response.body?.string().orEmpty()
-            if (!response.isSuccessful) throw mapError(response.code, body)
-            body
+        val call = client.newCall(request)
+        val canceller = if (request.method != "GET") null else launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                call.cancel()
+            }
+        }
+        try {
+            call.execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) throw mapError(response.code, body)
+                body
+            }
+        } catch (e: IOException) {
+            ensureActive() // "Canceled" because of our own cancellation is not a network error
+            throw e
+        } finally {
+            canceller?.cancel()
         }
     }
 

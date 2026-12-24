@@ -61,6 +61,7 @@ class ReaderViewModelInitTest {
     /** Server side of the progress tests: `progress` of the archive (1-based, 0 = unread) and the pages PUT back. */
     @Volatile private var serverProgress = 0
     @Volatile private var tracksProgress = false
+    @Volatile private var infoFails = false
     private val progressPuts = java.util.concurrent.CopyOnWriteArrayList<Int>()
     private val uncaught get() = main.uncaught
 
@@ -85,7 +86,7 @@ class ReaderViewModelInitTest {
                     MockResponse().setBody("""{"pages":["./api/archives/$ID/page?path=0","./api/archives/$ID/page?path=1","./api/archives/$ID/page?path=2"]}""")
                 "/api/archives/$ID/files/thumbnails" ->
                     MockResponse().setBody("""{"operation":"generate_page_thumbnails","success":1,"message":"No job queued, all thumbnails already exist."}""")
-                "/api/info" -> MockResponse().setBody("""{"name":"t","version":"0.9","server_tracks_progress":"${if (tracksProgress) 1 else 0}"}""")
+                "/api/info" -> if (infoFails) MockResponse().setResponseCode(500) else MockResponse().setBody("""{"name":"t","version":"0.9","server_tracks_progress":"${if (tracksProgress) 1 else 0}"}""")
                 else -> {
                     val path = request.requestUrl!!.encodedPath
                     if (request.method == "PUT" && path.startsWith("/api/archives/$ID/progress/")) {
@@ -309,6 +310,19 @@ class ReaderViewModelInitTest {
             assertEquals(1, progress.get(ID)!!.page)
             assertEquals("setting $setting, tracks $tracks", emptyList<Int>(), progressPuts.toList())
         }
+    }
+
+    @Test
+    fun `rule 9 - a server info that failed at first is asked for again`() = main.runTest {
+        infoFails = true
+        val vm = open(requested = 0, local = null, server = 0)
+        vm.setReadingModeOverride(null)
+        delay(300)
+        assertEquals(emptyList<Int>(), progressPuts.toList())
+        infoFails = false
+        vm.onPageChanged(1)
+        awaitProgressPut(vm)
+        assertEquals(setOf(2), progressPuts.toSet())
     }
 
     @Test

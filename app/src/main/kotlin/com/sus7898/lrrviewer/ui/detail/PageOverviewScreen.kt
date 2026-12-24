@@ -94,6 +94,7 @@ class PageOverviewViewModel(
 fun PageOverviewScreen(graph: AppGraph, id: String, onBack: () -> Unit, onOpenReader: (Int) -> Unit) {
     val vm: PageOverviewViewModel = viewModel(key = "pages_$id") { PageOverviewViewModel(graph.api, graph.pageStore, graph.progress, id) }
     val state by vm.state.collectAsStateWithLifecycle()
+    val network by graph.networkStatus.collectAsStateWithLifecycle()
     var sizeIndex by rememberSaveable { mutableIntStateOf(2) }
 
     Scaffold(
@@ -119,7 +120,7 @@ fun PageOverviewScreen(graph: AppGraph, id: String, onBack: () -> Unit, onOpenRe
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
             when {
-                state.loading -> LoadingView(message = if (state.extracting) "서버에서 아카이브 압축을 푸는 중…" else "페이지 목록을 불러오는 중…")
+                state.loading -> LoadingView(message = network.loadingText(if (state.extracting) "서버에서 아카이브 압축을 푸는 중…" else "페이지 목록을 불러오는 중…"))
                 state.error != null -> ErrorView(state.error!!, onRetry = vm::load)
                 state.thumbs == ThumbState.Idle || state.thumbs == ThumbState.Generating ->
                     LoadingView(message = "서버에서 페이지 썸네일을 만드는 중…")

@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import random
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -44,7 +45,11 @@ ARCHIVES = {
 }
 CORRUPT = "b" * 39 + "4"
 # Control through GET /__mode?race=1&nonce=1&late_max=600&slow=3000. scan_fail=1: scan requests answer 200 with success 0.
-MODE = {"race": 0, "nonce": 0, "late_max": 600, "slow": 3000, "corrupt_ok": 0, "scan_fail": 0}
+# flaky=N: the first N GETs of every URL fail, with HTTP 503 or (cut=1) a closed connection. write_fail=1: every write answers 503.
+# Setting either starts counting anew; the answer reports `writes`, the number of write requests since then.
+MODE = {"race": 0, "nonce": 0, "late_max": 600, "slow": 3000, "corrupt_ok": 0, "scan_fail": 0, "flaky": 0, "cut": 0, "write_fail": 0}
+FAILED = {}
+WRITES = [0]
 NONCE = [0]
 FIRST = {}
 FIRST_LOCK = threading.Lock()
@@ -238,6 +243,26 @@ class H(BaseHTTPRequestHandler):
         with open(path, "rb") as f:
             self._send(200, f.read(), ctype)
 
+    def _flaky(self):
+        """True when this request was made to fail (MODE flaky / cut / write_fail)."""
+        with FIRST_LOCK:
+            if self.command != "GET":
+                WRITES[0] += 1
+                fail, cut = MODE["write_fail"], False
+            else:
+                n = FAILED.get(self.path, 0)
+                fail, cut = n < MODE["flaky"], MODE["cut"]
+                if fail:
+                    FAILED[self.path] = n + 1
+        if not fail:
+            return False
+        if cut:
+            self.close_connection = True
+            self.connection.shutdown(socket.SHUT_RDWR)
+        else:
+            self._json({"error": "mock: temporarily unavailable"}, 503)
+        return True
+
     def handle_any(self):
         global BOOKMARK
         u = urlparse(self.path)
@@ -250,13 +275,19 @@ class H(BaseHTTPRequestHandler):
         if parts[:1] == ["__mode"]:
             for k, v in q.items():
                 MODE[k] = int(v)
+            if "flaky" in q or "write_fail" in q:
+                with FIRST_LOCK:
+                    FAILED.clear()
+                    WRITES[0] = 0
             if "reset" in q:
                 STATS.update(requests=0, duplicates=0, urls=set())
                 SEEN_CORRUPT.clear()
-            return self._json({**MODE, "requests": STATS["requests"], "duplicates": STATS["duplicates"], "urls": len(STATS["urls"])})
+            return self._json({**MODE, "requests": STATS["requests"], "duplicates": STATS["duplicates"], "urls": len(STATS["urls"]), "writes": WRITES[0]})
         if parts[:1] != ["api"]:
             return self._send(404, b"{}")
         p = parts[1:]
+        if self._flaky():
+            return
         if p == ["info"]:
             scan_tick()
             return self._json({"name": "Mock LRR", "motd": "", "version": "0.9.50", "version_name": "Mock", "has_password": "1" if HAS_PASSWORD else "0", "nofun_mode": "0", "archives_per_page": 100, "server_resizes_images": "0", "server_tracks_progress": "1", "authenticated_progress": "0", "total_archives": len(ARCHIVES), "total_pages_read": 0})

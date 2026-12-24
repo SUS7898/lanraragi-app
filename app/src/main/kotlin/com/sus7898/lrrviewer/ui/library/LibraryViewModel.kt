@@ -17,6 +17,7 @@ import com.sus7898.lrrviewer.data.api.userMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,6 +46,8 @@ class LibraryViewModel(
         val refreshing: Boolean = false,
         val loadingMore: Boolean = false,
         val endReached: Boolean = false,
+        /** The next page failed: no automatic request until [retryLoadMore] or a refresh. */
+        val loadMoreError: String? = null,
         val error: String? = null,
         val message: String? = null,
         val filtered: Int = 0,
@@ -113,6 +116,10 @@ class LibraryViewModel(
 
     private var loadJob: Job? = null
     private var moreJob: Job? = null
+    private var serverDataJob: Job? = null
+
+    /** The category list of this server has been read once (it may well be empty). */
+    private var categoriesLoaded = false
     private var tagStatsRequested = false
 
     /** The next first page belongs to a newly opened view: scroll to the top once more when it is there. */
@@ -166,6 +173,7 @@ class LibraryViewModel(
                     // Category ids and searches belong to the old server too; a grouping change keeps them.
                     val newServer = before.first != now.first || before.second != now.second
                     lastScanCount = null
+                    categoriesLoaded = false
                     _state.update {
                         val q = it.query.copy(groupTanks = now.third)
                         it.copy(
@@ -325,6 +333,7 @@ class LibraryViewModel(
                 loading = false,
                 refreshing = false,
                 loadingMore = false,
+                loadMoreError = null,
                 error = null,
                 canGoBack = backStack.isNotEmpty(),
                 restoreToken = it.restoreToken + 1,
@@ -427,11 +436,17 @@ class LibraryViewModel(
         }
     }
 
+    /** Pull to refresh and "다시 시도": the categories and favourites too, which may be what failed or changed. */
+    fun refreshAll() {
+        refresh()
+        loadServerData()
+    }
+
     fun refresh() {
         loadJob?.cancel()
         // A page request of the previous query must not append to the new results.
         moreJob?.cancel()
-        _state.update { it.copy(loadingMore = false) }
+        _state.update { it.copy(loadingMore = false, loadMoreError = null) }
         loadJob = viewModelScope.launch {
             _state.update { it.copy(loading = it.items.isEmpty(), refreshing = it.items.isNotEmpty(), error = null, endReached = false) }
             try {
@@ -454,6 +469,8 @@ class LibraryViewModel(
                 topOnArrival = false
                 keepTopOnArrival = false
                 if (toTop) scrollToTop()
+                // The server answers now but did not when the categories were asked for (a NAS waking up).
+                if (!categoriesLoaded && serverDataJob?.isActive != true) loadServerData()
             } catch (e: CancellationException) {
                 throw e // a newer refresh replaced this one: not an error
             } catch (e: Exception) {
@@ -476,7 +493,7 @@ class LibraryViewModel(
 
     fun loadMore() {
         val s = _state.value
-        if (s.loading || s.refreshing || s.loadingMore || s.endReached || s.items.isEmpty()) return
+        if (s.loading || s.refreshing || s.loadingMore || s.endReached || s.loadMoreError != null || s.items.isEmpty()) return
         moreJob = viewModelScope.launch {
             _state.update { it.copy(loadingMore = true) }
             try {
@@ -495,9 +512,16 @@ class LibraryViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.update { it.copy(loadingMore = false, error = e.userMessage()) }
+                // Not `error`: the grid asks again whenever its rows change, so a dead network would be asked in a loop.
+                _state.update { it.copy(loadingMore = false, loadMoreError = e.userMessage()) }
             }
         }
+    }
+
+    /** "다시 시도" at the end of the list. */
+    fun retryLoadMore() {
+        _state.update { it.copy(loadMoreError = null) }
+        loadMore()
     }
 
     fun random(onResult: (Archive?) -> Unit) {
@@ -524,11 +548,18 @@ class LibraryViewModel(
     }
 
     private fun loadServerData() {
-        viewModelScope.launch {
+        serverDataJob?.cancel()
+        serverDataJob = viewModelScope.launch {
             val categories = runCatching { api.categories() }.getOrNull()
-            if (categories != null) _state.update { it.copy(categories = categories) }
+            ensureActive()
+            if (categories != null) {
+                categoriesLoaded = true
+                _state.update { it.copy(categories = categories) }
+            }
             favorites.refresh(categories)
-            runCatching { api.info() }.onSuccess { i -> _state.update { it.copy(serverInfo = i) } }
+            val info = runCatching { api.info() }.getOrNull()
+            ensureActive()
+            if (info != null) _state.update { it.copy(serverInfo = info) }
         }
     }
 

@@ -11,6 +11,7 @@ import com.sus7898.lrrviewer.data.api.LrrApi
 import com.sus7898.lrrviewer.data.api.LrrAuthInterceptor
 import com.sus7898.lrrviewer.data.api.SearchQuery
 import com.sus7898.lrrviewer.routeArgumentNames
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
@@ -40,6 +41,11 @@ class LibraryViewModelTest {
     /** Full query strings of the searches. */
     private val searchUrls = java.util.Collections.synchronizedList(mutableListOf<okhttp3.HttpUrl>())
     private val savedSorts = mutableListOf<Pair<String, String>>()
+    /** Status of the second page (`start` > 0) and of the category list. */
+    @Volatile private var moreCode = 200
+    @Volatile private var categoriesCode = 200
+    @Volatile private var categoriesBody = "[]"
+    private val categoryRequests = java.util.concurrent.atomic.AtomicInteger()
     private val searchFilters = java.util.Collections.synchronizedList(mutableListOf<String>())
 
     @Before
@@ -69,12 +75,16 @@ class LibraryViewModelTest {
                             if (filter == "slow") response.setBodyDelay(600, java.util.concurrent.TimeUnit.MILLISECONDS)
                             return response
                         }
+                        if (start != "0" && moreCode != 200) return MockResponse().setResponseCode(moreCode)
                         // Page 1: 3 raw rows, one malformed (no arcid) -> 2 decoded + 1 skipped. Page 2: 2 rows.
                         val data = if (start == "0") """[{"arcid":"a"},{"title":"broken"},{"arcid":"b"}]""" else """[{"arcid":"c"},{"arcid":"d"}]"""
                         MockResponse().setBody("""{"data":$data,"recordsFiltered":5,"recordsTotal":5}""")
                     }
                     url.encodedPath == "/api/categories/bookmark_link" -> MockResponse().setBody("""{"category_id":"","success":1}""")
-                    url.encodedPath == "/api/categories" -> MockResponse().setBody("[]")
+                    url.encodedPath == "/api/categories" -> {
+                        categoryRequests.incrementAndGet()
+                        if (categoriesCode != 200) MockResponse().setResponseCode(categoriesCode) else MockResponse().setBody(categoriesBody)
+                    }
                     url.encodedPath == "/api/info" -> MockResponse().setBody("""{"name":"t","version":"0.9"}""")
                     else -> MockResponse().setResponseCode(404)
                 }
@@ -528,6 +538,64 @@ class LibraryViewModelTest {
         restored.back() // the half-typed text
         restored.back() // no saved view: the filters
         assertEquals(SearchQuery(sortBy = "title", order = "asc"), restored.state.value.query)
+    }
+
+    // ------------------------------------------------------------------ bad network (docs/design/2026-12-bundle-b.md B1)
+
+    @Test
+    fun `a failed next page is not asked for again until the user retries`() = main.runTest {
+        moreCode = 500
+        val vm = newVm()
+        loaded(vm, "a")
+        vm.loadMore()
+        withTimeout(10_000) { vm.state.first { it.loadMoreError != null } }
+        assertTrue(!vm.state.value.loadingMore)
+        assertNull(vm.state.value.error)
+        val requests = searchStarts.size
+        repeat(5) { vm.loadMore() } // what the grid does as its rows change
+        assertTrue(!vm.state.value.loadingMore)
+        assertEquals(requests, searchStarts.size)
+
+        moreCode = 200
+        vm.retryLoadMore()
+        assertNull(vm.state.value.loadMoreError)
+        withTimeout(10_000) { vm.state.first { it.items.size == 4 } }
+        assertEquals(requests + 1, searchStarts.size)
+    }
+
+    @Test
+    fun `a refresh or another view lifts the stop after a failed next page`() = main.runTest {
+        moreCode = 500
+        val vm = newVm()
+        for (leave in listOf<() -> Unit>({ vm.refreshAll() }, { vm.setQuery(vm.state.value.query.copy(sortBy = "title")) }, { vm.goBack() })) {
+            loaded(vm, "a")
+            vm.loadMore()
+            withTimeout(10_000) { vm.state.first { it.loadMoreError != null } }
+            leave()
+            assertNull(vm.state.value.loadMoreError)
+        }
+    }
+
+    @Test
+    fun `categories that failed at start come with the next refresh`() = main.runTest {
+        categoriesCode = 500
+        val vm = newVm()
+        loaded(vm, "a")
+        withTimeout(10_000) { while (categoryRequests.get() < 1) delay(10) }
+        delay(200) // the failure has arrived
+        categoriesCode = 200
+        categoriesBody = """[{"id":"SET_1","name":"A"}]"""
+        vm.refresh() // any refresh: nothing was loaded yet
+        withTimeout(10_000) { vm.state.first { it.categories.size == 1 } }
+
+        val requests = categoryRequests.get()
+        vm.refresh() // loaded now: only a refresh by the user reads them again
+        withTimeout(10_000) { vm.state.first { !it.refreshing } }
+        delay(200)
+        assertEquals(requests, categoryRequests.get())
+        categoriesBody = """[{"id":"SET_1","name":"A"},{"id":"SET_2","name":"B"}]"""
+        vm.refreshAll()
+        withTimeout(10_000) { vm.state.first { it.categories.size == 2 } }
     }
 
     // ------------------------------------------------------------------ server scan (docs/design/2026-12-bundle-a.md A4)

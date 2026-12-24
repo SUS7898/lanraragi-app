@@ -143,12 +143,11 @@ class ReaderViewModel(
                 }
                 loadedOnce = true
                 saved[KEY_PAGE] = start
-                if (serverTracksProgress == null) {
-                    serverTracksProgress = runCatching { deps.api.info().server_tracks_progress }.getOrDefault(false)
-                }
                 prefetchAround(start)
                 ensureSize(start)
                 maybeLoadNext(start)
+                // Last: on a bad network this request may be repeated for a while.
+                tracksProgress()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -222,9 +221,17 @@ class ReaderViewModel(
             clearedNew = true
             runCatching { deps.api.clearNew(arcId) }
         }
-        if (settings.syncProgress && serverTracksProgress == true) {
+        if (settings.syncProgress && tracksProgress()) {
             runCatching { deps.api.updateProgress(arcId, index + 1) }
         }
+    }
+
+    /** Whether the server stores progress. Asked again while unknown: one failed request must not end the saving for this book. */
+    private suspend fun tracksProgress(): Boolean {
+        serverTracksProgress?.let { return it }
+        val answer = runCatching { deps.api.info().server_tracks_progress }.getOrNull()
+        if (answer != null) serverTracksProgress = answer
+        return answer == true
     }
 
     /** A full disk or a damaged database must not close the book: an uncaught SQLiteException here would end the process. */

@@ -55,6 +55,7 @@ fun ArchiveDetailScreen(
         ArchiveDetailViewModel(graph.api, graph.progress, graph.favorites, graph.pageInfo, graph.settingsState, id)
     }
     val state by vm.state.collectAsStateWithLifecycle()
+    val network by graph.networkStatus.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
 
@@ -103,7 +104,7 @@ fun ArchiveDetailScreen(
         val archive = state.archive
         val tank = state.tank
         when {
-            state.loading -> LoadingView(modifier = Modifier.padding(padding))
+            state.loading -> LoadingView(modifier = Modifier.padding(padding), message = network.loadingText("불러오는 중…"))
             state.error != null -> ErrorView(state.error!!, modifier = Modifier.padding(padding), onRetry = { vm.load() })
             tank != null -> TankoubonContent(
                 tank = tank,

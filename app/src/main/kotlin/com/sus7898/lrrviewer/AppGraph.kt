@@ -3,18 +3,23 @@ package com.sus7898.lrrviewer
 import android.app.Application
 import android.content.Context
 import coil3.ImageLoader
+import coil3.annotation.ExperimentalCoilApi
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
+import coil3.network.ConnectivityChecker
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
 import com.sus7898.lrrviewer.data.AppSettings
 import com.sus7898.lrrviewer.data.CategoryOrderRepository
 import com.sus7898.lrrviewer.data.FavoritesRepository
+import com.sus7898.lrrviewer.data.NetworkStatus
+import com.sus7898.lrrviewer.data.NetworkStatusTracker
 import com.sus7898.lrrviewer.data.PageExport
 import com.sus7898.lrrviewer.data.PageImageStore
 import com.sus7898.lrrviewer.data.PageInfoRepository
 import com.sus7898.lrrviewer.data.ReadingProgress
 import com.sus7898.lrrviewer.data.ReadingProgressRepository
+import com.sus7898.lrrviewer.data.RetryInterceptor
 import com.sus7898.lrrviewer.data.SecureStore
 import com.sus7898.lrrviewer.data.ServerScanController
 import com.sus7898.lrrviewer.data.SettingsRepository
@@ -55,12 +60,18 @@ class AppGraph(private val app: Application) {
     val settingsState: StateFlow<AppSettings> =
         settings.flow.stateIn(scope, SharingStarted.Eagerly, runBlocking { settings.current() })
 
+    private val networkTracker = NetworkStatusTracker()
+
+    /** Requests to the server are being repeated: loading screens say so ([NetworkStatus.loadingText]). */
+    val networkStatus: StateFlow<NetworkStatus> = networkTracker.status
+
     val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .addInterceptor(LrrAuthInterceptor(settingsState))
+        .addInterceptor(RetryInterceptor(settingsState, networkTracker))
         .build()
 
     val api = LrrApi(httpClient, settingsState)
@@ -78,12 +89,14 @@ class AppGraph(private val app: Application) {
     /** Server-side bookmarks ("좋아요"); shared by the library and the detail screen so hearts stay in sync. */
     val favorites = FavoritesRepository(api, settingsState)
 
+    @OptIn(ExperimentalCoilApi::class) // ConnectivityChecker
     val imageLoader: ImageLoader = ImageLoader.Builder(app)
         // Same OkHttp client as the API, so the auth interceptor and cleartext policy apply to images too.
         // Coil 3 ignores HTTP cache headers by default, which is what we want: LANraragi sends none.
         .components {
             add(SingleFlightInterceptor())
-            add(OkHttpNetworkFetcherFactory(callFactory = { httpClient }))
+            // Always try: with Coil's own check a moment without network fails at once with a made-up 504 that no retry can help.
+            add(OkHttpNetworkFetcherFactory(callFactory = { httpClient }, connectivityChecker = { ConnectivityChecker.ONLINE }))
         }
         .diskCache {
             DiskCache.Builder()
