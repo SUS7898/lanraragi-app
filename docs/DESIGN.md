@@ -257,6 +257,7 @@ v0.1.5: 동기화 파일·백업 · 카드 빠른 메뉴 · 리더 마지막 페
 - API 키: Android Keystore AES-256-GCM(`SecureStore`)으로 암호화해 DataStore에 저장.
 - 네트워크 보안 구성: 시스템 CA + **사용자 설치 CA** 신뢰(자체 서명 HTTPS NAS 지원), 평문 허용
   (LAN 전제) + 앱 설정으로 차단 가능. 외부 노출 서버는 HTTPS 권고(UI 경고).
+- 요청이 갈 수 있는 곳: 서버로 보낸 요청은 다른 호스트로 리다이렉트되지 않고, https → http는 항상 거부(`ServerGuardInterceptor`). 서버가 준 페이지 URL은 같은 스킴·호스트·포트만. API 응답 64MB 상한(TROUBLESHOOTING §M-4).
 - 컴포넌트 노출 최소: 런처 Activity만 exported, `taskAffinity=""`(태스크 하이재킹 완화). FileProvider는 페이지 공유용 `cache/share/`만.
 - R8 minify + 리소스 축소, `dependenciesInfo` 비활성(Play 전용 암호화 블롭 제거).
 - CI: CodeQL, Trivy(의존성/시크릿/설정), gitleaks, Android Lint(SARIF), mobsfscan,

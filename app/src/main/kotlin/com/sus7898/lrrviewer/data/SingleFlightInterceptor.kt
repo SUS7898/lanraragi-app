@@ -6,6 +6,8 @@ import coil3.intercept.Interceptor
 import coil3.request.ErrorResult
 import coil3.request.ImageRequest
 import coil3.request.ImageResult
+import com.sus7898.lrrviewer.data.api.LrrException
+import com.sus7898.lrrviewer.data.api.LrrUrls
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -77,12 +79,17 @@ fun ImageRequest.Builder.markPrefetch(): ImageRequest.Builder = apply { extras[p
 class SingleFlightInterceptor : Interceptor {
     private val queue = PageRequestQueue()
 
-    override suspend fun intercept(chain: Interceptor.Chain): ImageResult = queue.run(
-        url = chain.request.data.toString(),
-        prefetch = chain.request.getExtra(prefetchKey),
-        // Only the network: a file that one decoder rejects may be fine for the next request.
-        failureOf = { result -> (result as? ErrorResult)?.throwable as? IOException },
-        failed = { e -> ErrorResult(image = null, request = chain.request, throwable = e) },
-        block = { chain.proceed() },
-    )
+    override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
+        fun failed(e: Throwable): ImageResult = ErrorResult(image = null, request = chain.request, throwable = e)
+        val url = chain.request.data.toString()
+        if (url == LrrUrls.BLOCKED_PAGE) return failed(LrrException.Blocked("다른 서버를 가리키는 페이지 주소라 열지 않았습니다."))
+        return queue.run(
+            url = url,
+            prefetch = chain.request.getExtra(prefetchKey),
+            // Only the network: a file that one decoder rejects may be fine for the next request.
+            failureOf = { result -> (result as? ErrorResult)?.throwable as? IOException },
+            failed = ::failed,
+            block = { chain.proceed() },
+        )
+    }
 }

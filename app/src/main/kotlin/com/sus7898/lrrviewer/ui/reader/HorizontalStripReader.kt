@@ -133,7 +133,7 @@ fun HorizontalStripReader(
             horizontalArrangement = Arrangement.spacedBy(gapDp.dp),
         ) {
             itemsIndexed(pages, key = { index, _ -> index }) { index, url ->
-                val aspect = pageSizes[index]?.takeIf { it.width > 0 && it.height > 0 }?.aspect ?: PENDING_ASPECT
+                val aspect = pageSizes[index]?.takeIf { it.width > 0 && it.height > 0 }?.stripAspect ?: PENDING_ASPECT
                 Box(
                     Modifier
                         .fillMaxHeight()

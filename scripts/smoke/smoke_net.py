@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Bad network (docs/design/2026-12-bundle-b.md B1): the mock fails the first requests of every URL. The app repeats a GET twice
-(after 1 s and 3 s), says so on its loading screens, never repeats a write, and offers "다시 시도" when the server stays away."""
+(after 1 s and 3 s), says so on its loading screens, never repeats a write, and offers "다시 시도" when the server stays away.
+Then a server that points to another host (B5): refused, shown as an error on that page."""
 import json
 import time
 import urllib.request
@@ -64,6 +65,22 @@ def flaky():
             ok("failed writes are not repeated", writes <= 2, writes)  # progress and NEW
         healthy("flaky")
         key("ESCAPE", 2.0)
+
+        # A server that sends the app elsewhere: an error on the page, never a request to the other host.
+        mock("write_fail=0&nonce=1&redirect=1")
+        if open_reader("09 odd"):
+            ok("a redirect to another host is refused", wait_text("다른 주소로 넘기려는", seconds=10) is not None)
+            print("  ", shot("net_redirect"))
+            key("ESCAPE", 2.0)
+        mock("redirect=0&foreign=1")
+        if open_reader("08 small"):
+            key("MOVE_HOME", 1.5)
+            key("DPAD_RIGHT", 2.0)
+            ok("a page address on another host is refused", wait_text("다른 서버를 가리키는", seconds=10) is not None)
+            key("DPAD_RIGHT", 2.0)
+            ok("the other pages still work", label() is not None and find("foreign") is None, label())
+        healthy("foreign addresses")
+        key("ESCAPE", 2.0)
     finally:
-        mock("flaky=0&cut=0&write_fail=0&nonce=0")
+        mock("flaky=0&cut=0&write_fail=0&nonce=0&redirect=0&foreign=0")
         to_library()

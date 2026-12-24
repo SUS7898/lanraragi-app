@@ -5,6 +5,9 @@ import java.io.IOException
 sealed class LrrException(message: String) : IOException(message) {
     class NotConfigured(message: String = "서버가 설정되지 않았습니다.") : LrrException(message)
     class Unauthorized : LrrException("인증 실패 (401)")
+    /** The app itself refused to send the request or to follow the answer. */
+    class Blocked(message: String) : LrrException(message)
+    class TooLarge(limitBytes: Long) : LrrException("응답이 너무 커서 읽지 않았습니다 (${limitBytes / 1024 / 1024} MB 초과).")
     class HttpError(val code: Int, val detail: String?) : LrrException("HTTP $code${detail?.let { ": $it" } ?: ""}")
 }
 

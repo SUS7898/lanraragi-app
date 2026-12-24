@@ -28,6 +28,7 @@ import com.sus7898.lrrviewer.data.SettingsRepository
 import com.sus7898.lrrviewer.data.SingleFlightInterceptor
 import com.sus7898.lrrviewer.data.api.LrrApi
 import com.sus7898.lrrviewer.data.api.LrrAuthInterceptor
+import com.sus7898.lrrviewer.data.api.ServerGuardInterceptor
 import com.sus7898.lrrviewer.data.db.AppDatabase
 import com.sus7898.lrrviewer.data.holdsUpdateDownload
 import com.sus7898.lrrviewer.data.sync.SyncManager
@@ -75,6 +76,7 @@ class AppGraph(private val app: Application) {
         .retryOnConnectionFailure(true)
         .addInterceptor(LrrAuthInterceptor(settingsState))
         .addInterceptor(RetryInterceptor(settingsState, networkTracker))
+        .addNetworkInterceptor(ServerGuardInterceptor(settingsState))
         .build()
 
     val api = LrrApi(httpClient, settingsState)

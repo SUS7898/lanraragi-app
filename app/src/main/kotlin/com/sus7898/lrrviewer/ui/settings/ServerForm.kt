@@ -85,7 +85,7 @@ fun ServerForm(
                     testResult = null
                     scope.launch {
                         try {
-                            val info = LrrApi.probe(url, apiKey)
+                            val info = LrrApi.probe(url, apiKey, settings.allowCleartext)
                             testOk = true
                             testResult = buildString {
                                 append("연결 성공: ${info.name} v${info.version} · 아카이브 ${info.total_archives}개")

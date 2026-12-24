@@ -85,6 +85,29 @@ class LrrApiTest {
     }
 
     @Test
+    fun `a page on another host becomes an error page and keeps its place`() {
+        val pages = api.resolvePages(listOf("./api/archives/abc/page?path=00.jpg", "http://evil.example/1.jpg", "./api/archives/abc/page?path=02.jpg"))
+        assertEquals(3, pages.size)
+        assertEquals(LrrUrls.BLOCKED_PAGE, pages[1])
+        assertTrue(pages[2].startsWith(baseUrl))
+    }
+
+    @Test
+    fun `the connection test follows the cleartext setting and sends the key`() = runBlocking {
+        try {
+            LrrApi.probe(baseUrl, "typed-key", allowCleartext = false)
+            fail("expected cleartext block")
+        } catch (e: LrrException.Blocked) {
+            assertTrue(e.userMessage().contains("평문 HTTP"))
+        }
+        assertEquals(0, server.requestCount)
+
+        server.enqueue(MockResponse().setBody("""{"name":"LRR","version":"0.9.30"}"""))
+        assertEquals("LRR", LrrApi.probe(baseUrl, "typed-key", allowCleartext = true).name)
+        assertEquals(LrrAuthInterceptor.bearerValue("typed-key"), server.takeRequest().getHeader("Authorization"))
+    }
+
+    @Test
     fun `progress update is a PUT with 1-based page`() = runBlocking {
         server.enqueue(MockResponse().setBody("""{"operation":"update_progress","success":1}"""))
         api.updateProgress("abc", 12)

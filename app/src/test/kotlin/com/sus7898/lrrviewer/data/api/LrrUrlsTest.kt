@@ -1,6 +1,8 @@
 package com.sus7898.lrrviewer.data.api
 
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class LrrUrlsTest {
@@ -26,7 +28,20 @@ class LrrUrlsTest {
     }
 
     @Test
-    fun `absolute urls are left untouched`() {
-        assertEquals("http://x/y.jpg", LrrUrls.resolvePageUrl("http://nas", "http://x/y.jpg"))
+    fun `an absolute url is used only when it is on this server`() {
+        assertEquals("https://nas/y.jpg", LrrUrls.resolvePageUrl("https://nas", "https://nas/y.jpg"))
+        assertEquals("https://NAS:443/y.jpg", LrrUrls.resolvePageUrl("https://nas/lrr", "https://NAS:443/y.jpg"))
+        for (other in listOf("https://evil/y.jpg", "http://nas/y.jpg", "https://nas:8443/y.jpg", "https://nas@evil/y.jpg", "HTTP://evil/y.jpg")) {
+            assertNull(other, LrrUrls.resolvePageUrl("https://nas", other))
+        }
+    }
+
+    @Test
+    fun `odd page paths stay on this server`() {
+        for (path in listOf("//evil/y.jpg", "@evil/y.jpg", ".evil/y.jpg", ":80/y.jpg", "file:///etc/hosts", "")) {
+            val url = LrrUrls.resolvePageUrl("https://nas", path)
+            assertEquals("$path became $url", "nas", url!!.toHttpUrl().host)
+        }
+        assertNull(LrrUrls.resolvePageUrl("", "./api/x"))
     }
 }

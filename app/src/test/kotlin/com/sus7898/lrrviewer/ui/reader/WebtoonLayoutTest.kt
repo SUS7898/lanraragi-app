@@ -30,6 +30,24 @@ class WebtoonLayoutTest {
     }
 
     @Test
+    fun `no row is too tall or too flat for Compose, and no part of a page is lost`() {
+        val sizes = listOf(300 to 9000, 100 to 65_535, 40 to 2000, 9000 to 500, 60_000 to 1, 1 to 1, 1 to Int.MAX_VALUE, Int.MAX_VALUE to 1)
+        for ((w, h) in sizes) {
+            val items = buildWebtoonItems(1, mapOf(0 to PageSize(w, h)))
+            assertTrue("$w x $h: ${items.size} rows", items.size in 1..500)
+            for (item in items) assertTrue("$w x $h: ${item.aspect}", item.aspect in MIN_ROW_ASPECT..MAX_ROW_ASPECT || item is WebtoonItem.Tile && item.aspect >= MIN_ROW_ASPECT)
+            val tiles = items.filterIsInstance<WebtoonItem.Tile>()
+            if (tiles.isNotEmpty()) {
+                assertEquals(h, tiles.sumOf { it.height })
+                assertEquals(tiles.map { it.top }, tiles.runningFold(0) { top, t -> top + t.height }.dropLast(1))
+            }
+            assertTrue(PageSize(w, h).stripAspect in 0.02f..MAX_ROW_ASPECT)
+        }
+        // Ordinary webtoon strips keep the full band height.
+        assertEquals(2048, buildWebtoonItems(1, mapOf(0 to PageSize(800, 20_000))).filterIsInstance<WebtoonItem.Tile>().first().height)
+    }
+
+    @Test
     fun `page to row mapping`() {
         val items = buildWebtoonItems(3, mapOf(1 to PageSize(800, 4100)))
         assertEquals(0, items.firstIndexOfPage(0))

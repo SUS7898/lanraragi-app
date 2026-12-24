@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -49,7 +50,8 @@ class LrrApi(
         runCatching { base().newBuilder().addPathSegment("reader").addQueryParameter("id", id).build().toString() }
             .getOrDefault("")
 
-    fun resolvePages(paths: List<String>): List<String> = paths.map { LrrUrls.resolvePageUrl(baseUrl, it) }
+    /** Absolute page URLs; [LrrUrls.BLOCKED_PAGE] for an address outside this server (that page shows an error). */
+    fun resolvePages(paths: List<String>): List<String> = paths.map { LrrUrls.resolvePageUrl(baseUrl, it) ?: LrrUrls.BLOCKED_PAGE }
 
     /**
      * Small server-side thumbnail of page [page1] (1-based). `no_fallback=true` so a missing thumbnail answers 202
@@ -78,7 +80,7 @@ class LrrApi(
         }
         try {
             call.execute().use { response ->
-                val body = response.body?.string().orEmpty()
+                val body = response.body?.stringAtMost(MAX_API_BODY_BYTES).orEmpty()
                 if (!response.isSuccessful) throw mapError(response.code, body)
                 body
             }
@@ -305,20 +307,25 @@ class LrrApi(
     }
 
     companion object {
-        /** One-off connection test with explicit credentials (used before settings are saved). */
-        suspend fun probe(serverUrl: String, apiKey: String): ServerInfo = withContext(Dispatchers.IO) {
+        /**
+         * One-off connection test with explicit credentials (used before settings are saved). Goes through the same checks as
+         * every other request: "평문 HTTP 허용" off refuses an http address here too.
+         */
+        suspend fun probe(serverUrl: String, apiKey: String, allowCleartext: Boolean): ServerInfo = withContext(Dispatchers.IO) {
             val base = LrrUrls.parseBase(serverUrl)
                 ?: throw IllegalArgumentException("서버 주소 형식이 올바르지 않습니다. 예: http://192.168.0.10:3000")
+            val settings = MutableStateFlow(AppSettings(serverUrl = serverUrl, apiKey = apiKey, allowCleartext = allowCleartext))
             val client = OkHttpClient.Builder()
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(15, TimeUnit.SECONDS)
+                .addInterceptor(LrrAuthInterceptor(settings))
+                .addNetworkInterceptor(ServerGuardInterceptor(settings))
                 .build()
             val req = Request.Builder()
                 .url(base.newBuilder().addPathSegment("api").addPathSegment("info").build())
-                .apply { if (apiKey.isNotBlank()) header("Authorization", LrrAuthInterceptor.bearerValue(apiKey)) }
                 .build()
             client.newCall(req).execute().use { r ->
-                val body = r.body?.string().orEmpty()
+                val body = r.body?.stringAtMost(MAX_API_BODY_BYTES).orEmpty()
                 if (r.code == 401) throw LrrException.Unauthorized()
                 if (!r.isSuccessful) throw LrrException.HttpError(r.code, body.take(200))
                 LrrJson.instance.decodeFromString<ServerInfo>(body)

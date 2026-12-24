@@ -10,7 +10,9 @@ import androidx.core.net.toUri
 import android.os.Build
 import android.provider.Settings
 import com.sus7898.lrrviewer.BuildConfig
+import com.sus7898.lrrviewer.data.api.stringAtMost
 import com.sus7898.lrrviewer.update.Checksums.toHex
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -135,7 +137,7 @@ class UpdateManager(
                     return@withContext null
                 }
                 if (!response.isSuccessful) throw IOException("GitHub API 오류 (HTTP ${response.code})")
-                response.body?.string().orEmpty()
+                response.body?.stringAtMost(MAX_RELEASE_JSON_BYTES).orEmpty()
             }
             val release = json.decodeFromString<GhRelease>(body)
             val info = release.toReleaseInfo()
@@ -148,6 +150,10 @@ class UpdateManager(
                 _state.value = State.UpToDate(System.currentTimeMillis())
                 null
             }
+        } catch (e: CancellationException) {
+            autoPrompt = false
+            _state.value = State.Idle // the screen that asked is gone; not an error
+            throw e
         } catch (e: Exception) {
             autoPrompt = false
             _state.value = State.Error("업데이트 확인 실패: ${e.message}")
@@ -211,8 +217,7 @@ class UpdateManager(
             val listing = client.newCall(Request.Builder().url(url).build()).execute().use { r ->
                 if (!r.isSuccessful) throw IOException("체크섬 파일 다운로드 실패 (HTTP ${r.code})")
                 val body = r.body ?: throw IOException("체크섬 파일이 비어 있습니다")
-                if (body.contentLength() > 1L * 1024 * 1024) throw IOException("체크섬 파일이 비정상적으로 큽니다")
-                body.string()
+                body.stringAtMost(MAX_CHECKSUM_BYTES)
             }
             Checksums.findSha256(listing, release.apkName)?.let { return it }
         }
@@ -327,6 +332,11 @@ class UpdateManager(
                 _state.value = State.Error("설치 시작 실패: ${e.message}", release)
             }
         }
+    }
+
+    private companion object {
+        const val MAX_CHECKSUM_BYTES = 1L * 1024 * 1024
+        const val MAX_RELEASE_JSON_BYTES = 5L * 1024 * 1024
     }
 
     /** Called by [InstallResultReceiver]. */

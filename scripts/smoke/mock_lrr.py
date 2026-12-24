@@ -47,7 +47,10 @@ CORRUPT = "b" * 39 + "4"
 # Control through GET /__mode?race=1&nonce=1&late_max=600&slow=3000. scan_fail=1: scan requests answer 200 with success 0.
 # flaky=N: the first N GETs of every URL fail, with HTTP 503 or (cut=1) a closed connection. write_fail=1: every write answers 503.
 # Setting either starts counting anew; the answer reports `writes`, the number of write requests since then.
-MODE = {"race": 0, "nonce": 0, "late_max": 600, "slow": 3000, "corrupt_ok": 0, "scan_fail": 0, "flaky": 0, "cut": 0, "write_fail": 0}
+# redirect=1: page files answer with a redirect to another host. foreign=1: the second page of every book has an address on
+# another host. Both must end as an error on that page, without a request to FOREIGN.
+FOREIGN = "http://foreign.invalid"
+MODE = {"redirect": 0, "foreign": 0, "race": 0, "nonce": 0, "late_max": 600, "slow": 3000, "corrupt_ok": 0, "scan_fail": 0, "flaky": 0, "cut": 0, "write_fail": 0}
 FAILED = {}
 WRITES = [0]
 NONCE = [0]
@@ -366,7 +369,10 @@ class H(BaseHTTPRequestHandler):
                 if MODE["nonce"]:  # every open gets new URLs, so the app's disk cache is always cold
                     NONCE[0] += 1
                     suffix = f"&n={NONCE[0]}"
-                return self._json({"job": 0, "pages": [f"./api/archives/{arc}/page?path={i:04d}.img{suffix}" for i in range(len(ARCHIVES[arc][1]))]})
+                pages = [f"./api/archives/{arc}/page?path={i:04d}.img{suffix}" for i in range(len(ARCHIVES[arc][1]))]
+                if MODE["foreign"] and len(pages) > 1:
+                    pages[1] = f"{FOREIGN}/1.jpg"
+                return self._json({"job": 0, "pages": pages})
             if sub == ["files", "thumbnails"]:
                 job = str(1000 + len(JOBS))
                 if arc in THUMB_READY:
@@ -374,6 +380,12 @@ class H(BaseHTTPRequestHandler):
                 JOBS[job] = time.time()
                 THUMB_READY.add(arc)
                 return self._json({"job": int(job), "operation": "generate_page_thumbnails", "success": 1}, 202)
+            if sub == ["page"] and MODE["redirect"]:
+                self.send_response(302)
+                self.send_header("Location", f"{FOREIGN}/page.jpg")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if sub == ["page"]:
                 idx = int(q["path"].split(".")[0])
                 path, ctype = page_image(arc, idx)
