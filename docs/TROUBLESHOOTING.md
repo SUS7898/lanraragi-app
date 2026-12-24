@@ -53,6 +53,12 @@
 - 회피: 결과를 **작업 로그**로 읽는다. mobsfscan은 콘솔에 표를 찍고, Android Lint는 `textReport = true` +
   `textOutput = file("stdout")`로 콘솔 출력하도록 설정함. 로그는 `mcp__github__get_job_logs`(job_id)로 조회.
 
+### B-4. 클라우드 세션에서는 릴리스 태그를 올릴 수 없다 (2026-12-24)
+- 증상: `git push origin v0.1.11` → `HTTP 403` (`send-pack: unexpected disconnect`). 브랜치 push는 정상.
+- 원인: 세션의 git 프록시가 지정된 작업 브랜치(`claude/lanraragi-android-viewer-0qsn5y`) 외의 ref(태그·main) push를 거부한다.
+- 해결: **태그는 사용자가 로컬 PC에서 올린다.** `git fetch origin && git tag vX.Y.Z <검증된 커밋 SHA> && git push origin vX.Y.Z`.
+  GitHub API로 ref를 만들어 우회하지 않는다(정책 거부를 돌아가는 것). 세션은 "검증된 SHA + 모의 실행(run id)"까지 준비해 넘긴다.
+
 ## C. 빌드 / CI
 
 ### C-1. 첫 CI 실행 (커밋 40fdd7a, 2026-10-07)
