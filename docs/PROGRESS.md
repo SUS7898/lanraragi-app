@@ -60,7 +60,8 @@
 - [x] v0.1.12 묶음 B 1단계: 진행률 규칙 표(DESIGN §5d), GET 자동 재시도·더 받기 멈춤·카테고리 재로드·미리 받기 순서·데이터 절약(§5e), 보안 L1·L3~L10(TROUBLESHOOTING §M). 단위 테스트 173 → 230개
 - [x] v0.1.12 묶음 B 2단계(`docs/design/2026-12-bundle-b.md`): 메뉴 자동 숨김·끝 카드·연속 모드 다음 작품·제목 → 상세(2dd72a2) · 다음 권(f7c3619) · 쓰기 규칙 통일·돌아온 책만 갱신(aa29ddd) ·
       빠른 메뉴 읽기/완독·카테고리·무작위 필터·검색창 커서·용어(92f7370). 단위 테스트 230 → 276개
-- [ ] v0.1.12 실기기 확인(§9l) + 로컬 `scripts/smoke` 전체 → 태그는 사용자
+- [x] v0.1.12 출시 전 검토 반영: 닫을 때 옛 쪽이 남던 BLOCKER(898d983, TROUBLESHOOTING §M-11) · 앞 권 제안과 끝 카드 오입력(b502c6e, §M-12) · 그 밖(f99ae99, §M-13). 단위 테스트 276 → 288개. 미룬 10건은 BACKLOG 세션 7
+- [ ] **v0.1.12 태그 대기(사용자)**: 검증된 커밋 `f99ae99` (CI 51508890359 / Security Scan 51508890406 / 릴리스 모의 실행 51510099132, 모두 ✅ · `publish` 건너뜀). 그 뒤는 문서만 바뀜. 태그 전에 실기기 확인(§9l "먼저 볼 것") + 로컬 `scripts/smoke`(둘 다 아직 안 함)
 - [ ] 사용자: 다음 태그 전에 GitHub 설정(TROUBLESHOOTING §L-5: Environment `release`·비밀 이동·태그 ruleset·불변 릴리스·2FA·키 백업)
   - [x] 서버 스캔·정리 화면(`ServerScanController`/`ServerScanScreen`/`ServerScanRoute`): 재스캔·태깅(앱이 결과 저장)·썸네일·검색 캐시, `LibraryRequest.NewOnly`, 모의 서버·`smoke_scan.py` (단위 테스트 +12) — 실서버·에뮬레이터 미확인
   - [x] 이어 읽기·기록 길게 누르기 → 공용 빠른 메뉴(`ArchiveQuickController`, 완독 표시·기록 삭제·축소 시트), `HistoryViewModel` (단위 테스트 +13) — 실기기 §9k 미확인
