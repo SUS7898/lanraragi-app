@@ -50,7 +50,7 @@ class NextArchiveResolverTest {
                     return MockResponse().setBody("""{"data":[$page],"recordsFiltered":${all.size},"recordsTotal":${all.size}}""")
                 }
                 val id = Regex("/api/archives/([^/]+)/metadata").matchEntire(path)?.groupValues?.get(1)
-                if (id != null && id in titles) return MockResponse().setBody("""{"arcid":"$id","title":"${titles[id]}"}""")
+                if (id != null && titles.containsKey(id)) return MockResponse().setBody("""{"arcid":"$id","title":"${titles[id]}"}""")
                 return answers[path]?.let { MockResponse().setBody(it) } ?: MockResponse().setResponseCode(404)
             }
         }

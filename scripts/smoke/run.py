@@ -12,6 +12,7 @@ import time
 from smoke import RESULTS, find, key, nodes, ok, shell, show, start_app, tap
 from ui import MOCK_PORT
 from smoke_extra import SCENARIOS
+from smoke_library import library_back
 from smoke_misc import lock, search, sheet
 from smoke_net import flaky
 from smoke_race import race
@@ -34,9 +35,9 @@ def setup():
     ok("library shown", find("보기 방식 전환") is not None)
 
 
-SCENARIOS.update({f.__name__: f for f in (setup, search, sheet, lock, race, rii, scan, flaky)})
+SCENARIOS.update({f.__name__: f for f in (setup, search, sheet, lock, race, rii, scan, flaky, library_back)})
 ALL = ["race", "all_archives", "keys", "touch", "interrupt", "double_esc", "closing_wheel", "mouse_back", "corrupt", "webtoon_retry", "rii", "modes", "rotate", "recreate",
-       "background", "webtoon", "huge", "overview", "next_archive", "reader_flow", "search", "sheet", "extremes", "flaky", "native_exit", "lock"]
+       "background", "webtoon", "huge", "overview", "next_archive", "reader_flow", "search", "sheet", "extremes", "flaky", "library_back", "native_exit", "lock"]
 
 if __name__ == "__main__":
     names = sys.argv[1:]

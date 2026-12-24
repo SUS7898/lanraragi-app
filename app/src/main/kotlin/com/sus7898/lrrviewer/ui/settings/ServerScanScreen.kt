@@ -161,7 +161,7 @@ fun ServerScanScreen(graph: AppGraph, onBack: () -> Unit, onShowNew: () -> Unit)
                     is Scan.Finished -> {
                         val detail = listOfNotNull(
                             if (scan.before != null && scan.after != null) "${scan.before} → ${scan.after}권" else null,
-                            scan.newTotal?.let { "전체 NEW ${it}권" },
+                            scan.newTotal?.let { "신규 전체 ${it}권" },
                         )
                         if (detail.isNotEmpty()) Hint(detail.joinToString(" · "))
                         if (scan.watcherAlive == false) Status("파일 감시자: 멈춤 — '$SCAN_QUICK_LABEL'가 다시 시작합니다", error = true)

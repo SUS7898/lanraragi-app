@@ -29,6 +29,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import com.sus7898.lrrviewer.AppGraph
+import com.sus7898.lrrviewer.data.WriteAccess
 import com.sus7898.lrrviewer.data.api.Archive
 import com.sus7898.lrrviewer.data.api.Tag
 import com.sus7898.lrrviewer.data.api.TankoubonFull
@@ -39,6 +40,7 @@ import com.sus7898.lrrviewer.ui.common.formatDate
 import com.sus7898.lrrviewer.ui.common.formatDateTime
 import com.sus7898.lrrviewer.ui.common.openUrl
 import com.sus7898.lrrviewer.ui.library.ArchiveCard
+import com.sus7898.lrrviewer.ui.library.ArchiveQuickSheetHost
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -48,6 +50,8 @@ fun ArchiveDetailScreen(
     onBack: () -> Unit,
     onOpenReader: (page: Int) -> Unit,
     onOpenArchive: (String) -> Unit,
+    /** Another book, from a tankoubon: (id, page). */
+    onReadArchive: (String, Int) -> Unit,
     onSearchTag: (String) -> Unit,
     onOpenPages: () -> Unit = {},
 ) {
@@ -118,6 +122,7 @@ fun ArchiveDetailScreen(
                 graph = graph,
                 padding = padding,
                 onOpenArchive = onOpenArchive,
+                onLongPress = { vm.quick.open(it.arcid, known = it) },
                 onSearchTag = onSearchTag,
             )
             archive != null -> ArchiveContent(
@@ -130,12 +135,24 @@ fun ArchiveDetailScreen(
                 onOpenReader = onOpenReader,
                 onToggleNew = vm::toggleNew,
                 onReextract = vm::forceReextract,
+                onOpenCategories = { vm.quick.categories.open(id, archive.displayTitle) },
                 onRate = vm::setRating,
                 onOpenPages = onOpenPages,
                 onSearchTag = onSearchTag,
             )
         }
     }
+
+    ArchiveQuickSheetHost(
+        quick = vm.quick,
+        favorites = graph.favorites,
+        snackbar = snackbar,
+        onOpenDetail = onOpenArchive,
+        onRead = { other, page ->
+            graph.readerQueue.value = state.tankArchives.map { it.arcid }
+            onReadArchive(other, page)
+        },
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -150,6 +167,7 @@ private fun ArchiveContent(
     onOpenReader: (Int) -> Unit,
     onToggleNew: () -> Unit,
     onReextract: () -> Unit,
+    onOpenCategories: () -> Unit,
     onOpenPages: () -> Unit,
     onRate: (Int?) -> Unit,
     onSearchTag: (String) -> Unit,
@@ -193,13 +211,13 @@ private fun ArchiveContent(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    if (archive.isnew) Badge { Text("NEW") }
+                    if (archive.isnew) Badge { Text("신규") }
                 }
             }
         }
 
         item {
-            RatingRow(rating = archive.rating, enabled = canEdit && !busy, onRate = onRate)
+            RatingRow(rating = archive.rating, canEdit = canEdit, busy = busy, onRate = onRate)
         }
 
         item {
@@ -218,14 +236,15 @@ private fun ArchiveContent(
                     )
                 }
                 if (resumePage != null) {
-                    OutlinedButton(onClick = { onOpenReader(0) }) { Text("처음부터") }
+                    OutlinedButton(onClick = { onOpenReader(0) }) { Text("처음부터 읽기") }
                 }
             }
         }
 
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onToggleNew, enabled = canEdit && !busy) { Text(if (archive.isnew) "NEW 해제" else "NEW 표시") }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onToggleNew, enabled = canEdit && !busy) { Text(if (archive.isnew) "신규 표시 해제" else "신규 표시") }
+                OutlinedButton(onClick = onOpenCategories, enabled = canEdit) { Text("카테고리에 추가…") }
                 OutlinedButton(onClick = onOpenPages) { Text("전체 페이지") }
                 OutlinedButton(onClick = onReextract, enabled = !busy) { Text("서버 재추출") }
             }
@@ -263,12 +282,12 @@ private fun ArchiveContent(
 
 /** Five tappable stars; tapping the current rating clears it. Stored on the server as a `rating:N` tag. */
 @Composable
-private fun RatingRow(rating: Int?, enabled: Boolean, onRate: (Int?) -> Unit) {
+private fun RatingRow(rating: Int?, canEdit: Boolean, busy: Boolean, onRate: (Int?) -> Unit) {
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("평점", style = MaterialTheme.typography.labelLarge, modifier = Modifier.width(48.dp))
             (1..5).forEach { n ->
-                IconButton(onClick = { onRate(if (rating == n) null else n) }, enabled = enabled, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = { onRate(if (rating == n) null else n) }, enabled = canEdit && !busy, modifier = Modifier.size(36.dp)) {
                     Icon(
                         if (rating != null && n <= rating) Icons.Filled.Star else Icons.Filled.StarBorder,
                         contentDescription = "${n}점",
@@ -283,9 +302,9 @@ private fun RatingRow(rating: Int?, enabled: Boolean, onRate: (Int?) -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        if (!enabled) {
+        if (!canEdit) {
             Text(
-                "평점·즐겨찾기는 서버 태그/카테고리에 저장됩니다. 설정에서 API 키를 입력하면 바꿀 수 있습니다.",
+                "평점·즐겨찾기·카테고리·신규 표시는 서버에 저장됩니다. ${WriteAccess.NEEDS_KEY}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -329,6 +348,7 @@ private fun TankoubonContent(
     graph: AppGraph,
     padding: PaddingValues,
     onOpenArchive: (String) -> Unit,
+    onLongPress: (Archive) -> Unit,
     onSearchTag: (String) -> Unit,
 ) {
     val tagGroups = remember(tank.tags) {
@@ -345,7 +365,7 @@ private fun TankoubonContent(
         item(span = { GridItemSpan(maxLineSpan) }) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(tank.name, style = MaterialTheme.typography.titleMedium)
-                Text("탄코본(묶음) · ${archives.size}권", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("묶음 · ${archives.size}권", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (!tank.summary.isNullOrBlank()) Text(tank.summary, style = MaterialTheme.typography.bodyMedium)
                 tagGroups.forEach { (ns, tags) -> TagGroup(namespace = ns, tags = tags, onSearchTag = onSearchTag) }
                 Text("수록 아카이브", style = MaterialTheme.typography.titleSmall)
@@ -360,6 +380,7 @@ private fun TankoubonContent(
                     graph.readerQueue.value = archives.map { it.arcid }
                     onOpenArchive(a.arcid)
                 },
+                onLongClick = { onLongPress(a) },
             )
         }
         if (archives.isEmpty()) {

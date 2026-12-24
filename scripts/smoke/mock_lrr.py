@@ -49,8 +49,10 @@ CORRUPT = "b" * 39 + "4"
 # Setting either starts counting anew; the answer reports `writes`, the number of write requests since then.
 # redirect=1: page files answer with a redirect to another host. foreign=1: the second page of every book has an address on
 # another host. Both must end as an error on that page, without a request to FOREIGN.
+# archives=300: fills the library up to N books ("F000 filler"...), three volumes of a series and a tankoubon among them;
+# archives=0 takes them out again. The answer reports `searches` and `metadata`, requests of that kind since the last reset=1.
 FOREIGN = "http://foreign.invalid"
-MODE = {"redirect": 0, "foreign": 0, "race": 0, "nonce": 0, "late_max": 600, "slow": 3000, "corrupt_ok": 0, "scan_fail": 0, "flaky": 0, "cut": 0, "write_fail": 0}
+MODE = {"archives": 0, "redirect": 0, "foreign": 0, "race": 0, "nonce": 0, "late_max": 600, "slow": 3000, "corrupt_ok": 0, "scan_fail": 0, "flaky": 0, "cut": 0, "write_fail": 0}
 FAILED = {}
 WRITES = [0]
 NONCE = [0]
@@ -65,6 +67,8 @@ TAGS = {k: "artist:mock, language:korean, date_added:1700000000" for k in ARCHIV
 SUMMARY = {k: "" for k in ARCHIVES}
 CATEGORIES = [{"id": "SET_1", "name": "Alpha", "pinned": "0", "search": "", "archives": []}]
 BOOKMARK = ""
+COUNTS = {"searches": 0, "metadata": 0}
+TANKS = {}  # id -> archive ids in order
 JOBS = {}
 THUMB_READY = set()
 
@@ -82,6 +86,45 @@ SCAN_ADDS = {
 PLUGINS = [{"namespace": "mockmeta", "name": "Mock Metadata", "type": "metadata", "author": "smoke", "version": "1.0",
             "description": "Adds mock:tagged", "oneshot_arg": "Gallery URL (optional)", "icon": "", "parameters": [],
             "future_field": {"ignored": True}}]
+
+
+def fill_library(total):
+    """MODE archives=N. Volumes 1-3 are found by their titles, "zz tank ..." only by the order of the tankoubon."""
+    for k in [k for k in ARCHIVES if k[0] in "ef"]:
+        for d in (ARCHIVES, ISNEW, TAGS, SUMMARY):
+            d.pop(k, None)
+        PROGRESS.pop(k, None)
+    TANKS.clear()
+    if total <= 0:
+        return
+    extra = {"f" * 39 + str(i): (f"zz series {i}권", portrait(4, 1000, 1500)) for i in range(1, 4)}
+    extra.update({"f" * 39 + str(3 + i): (f"zz tank {name}", portrait(4, 1000, 1500)) for i, name in enumerate(("omega", "alpha"), 1)})
+    TANKS["TANK_1700000001"] = ["f" * 39 + "4", "f" * 39 + "5"]
+    for i in range(max(0, total - len(ARCHIVES) - len(extra))):
+        extra["e" * 37 + f"{i:03d}"] = (f"F{i:03d} filler", portrait(6, 600, 900))
+    for k, v in extra.items():
+        ARCHIVES[k] = v
+        ISNEW[k] = k[0] == "f"
+        TAGS[k] = "artist:filler, date_added:1700000000"
+        SUMMARY[k] = ""
+
+
+def matches(arc, text):
+    """The part of LANraragi's search the scenarios need: comma-separated terms, "exact" or term$, -term, ? and _ for one character."""
+    import re
+    title, tags = ARCHIVES[arc][0].lower(), [t.strip().lower() for t in TAGS[arc].split(",")]
+    for term in (t.strip().lower() for t in text.split(",")):
+        neg = term.startswith("-")
+        term = term[1:] if neg else term
+        exact = term.endswith("$") or (term.startswith('"') and term.endswith('"'))
+        term = term.strip('"').rstrip("$")
+        if not term:
+            continue
+        rx = re.compile("".join("." if c in "?_" else ".*" if c in "*%" else re.escape(c) for c in term))
+        hit = any((rx.fullmatch if exact else rx.search)(x) for x in [title, *tags])
+        if hit == neg:
+            return False
+    return True
 
 
 def is_untagged(arc):
@@ -278,6 +321,8 @@ class H(BaseHTTPRequestHandler):
         if parts[:1] == ["__mode"]:
             for k, v in q.items():
                 MODE[k] = int(v)
+            if "archives" in q:
+                fill_library(MODE["archives"])
             if "flaky" in q or "write_fail" in q:
                 with FIRST_LOCK:
                     FAILED.clear()
@@ -285,7 +330,8 @@ class H(BaseHTTPRequestHandler):
             if "reset" in q:
                 STATS.update(requests=0, duplicates=0, urls=set())
                 SEEN_CORRUPT.clear()
-            return self._json({**MODE, "requests": STATS["requests"], "duplicates": STATS["duplicates"], "urls": len(STATS["urls"]), "writes": WRITES[0]})
+                COUNTS.update(searches=0, metadata=0)
+            return self._json({**MODE, "requests": STATS["requests"], "duplicates": STATS["duplicates"], "urls": len(STATS["urls"]), "writes": WRITES[0], **COUNTS})
         if parts[:1] != ["api"]:
             return self._send(404, b"{}")
         p = parts[1:]
@@ -295,7 +341,14 @@ class H(BaseHTTPRequestHandler):
             scan_tick()
             return self._json({"name": "Mock LRR", "motd": "", "version": "0.9.50", "version_name": "Mock", "has_password": "1" if HAS_PASSWORD else "0", "nofun_mode": "0", "archives_per_page": 100, "server_resizes_images": "0", "server_tracks_progress": "1", "authenticated_progress": "0", "total_archives": len(ARCHIVES), "total_pages_read": 0})
         if p == ["search"] or p == ["search", "random"]:
+            COUNTS["searches"] += 1
             arcs = sorted(ARCHIVES, key=lambda k: ARCHIVES[k][0])
+            arcs = [a for a in arcs if matches(a, q.get("filter", ""))]
+            cat = next((c for c in CATEGORIES if c["id"] == q.get("category")), None)
+            if cat:
+                arcs = [a for a in arcs if a in cat["archives"]]
+            if q.get("hidecompleted") == "true":
+                arcs = [a for a in arcs if PROGRESS.get(a, 0) <= len(ARCHIVES[a][1]) * 0.85]
             if q.get("newonly") == "true":
                 arcs = [a for a in arcs if ISNEW[a]]
             if q.get("untaggedonly") == "true":
@@ -306,10 +359,24 @@ class H(BaseHTTPRequestHandler):
             start = int(q.get("start", 0))
             page = data if start == -1 else data[start:start + 100]
             return self._json({"data": page, "draw": 0, "recordsFiltered": len(data), "recordsTotal": len(data)})
+        if p == ["categories"] and self.command == "PUT":
+            CATEGORIES.append({"id": f"SET_{len(CATEGORIES) + 1}", "name": q.get("name", ""), "pinned": q.get("pinned", "0"), "search": "", "archives": []})
+            return self._json({"operation": "create_category", "success": 1, "category_id": CATEGORIES[-1]["id"]})
         if p == ["categories"]:
             return self._json(CATEGORIES)
         if p == ["categories", "bookmark_link"]:
             return self._json({"operation": "get_bookmark_link", "success": 1, "category_id": BOOKMARK})
+        if p[:2] == ["categories", "bookmark_link"] and len(p) == 3:
+            BOOKMARK = p[2]
+            return self._json({"operation": "update_bookmark_link", "success": 1, "category_id": BOOKMARK})
+        if p[:1] == ["categories"] and len(p) == 3:
+            cat = next((c for c in CATEGORIES if c["id"] == p[1]), None)
+            if cat is None:
+                return self._json({"error": "The given category does not exist."}, 400)
+            cat["archives"] = [a for a in cat["archives"] if a != p[2]] + ([p[2]] if self.command == "PUT" else [])
+            return self._json({"operation": "category", "success": 1})
+        if p[:1] == ["tankoubons"] and p[1:2] and p[1] in TANKS and len(p) == 2:
+            return self._json({"id": p[1], "name": "zz tank", "summary": "", "tags": "", "archives": TANKS[p[1]], "progress": 0})
         if p == ["database", "stats"]:
             return self._json([{"namespace": "artist", "text": "mock", "weight": 12}, {"namespace": "language", "text": "korean", "weight": 12}])
         if p == ["shinobu"]:
@@ -357,7 +424,10 @@ class H(BaseHTTPRequestHandler):
             if arc not in ARCHIVES:
                 return self._json({"error": "no such archive"}, 400)
             sub = p[2:]
+            if sub == ["tankoubons"]:
+                return self._json({"operation": "find_arc_tankoubons", "success": 1, "tankoubons": [t for t, ids in TANKS.items() if arc in ids]})
             if sub == ["metadata"]:
+                COUNTS["metadata"] += self.command == "GET"
                 if self.command == "PUT":
                     form = {k: v[0] for k, v in parse_qs(body.decode("utf-8"), keep_blank_values=True).items()}
                     TAGS[arc] = form.get("tags", TAGS[arc])

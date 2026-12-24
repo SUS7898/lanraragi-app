@@ -138,6 +138,17 @@ class ArchiveDetailViewModelTest {
     }
 
     @Test
+    fun `a book of a tankoubon has the quick sheet and changes in place`() = main.runTest {
+        val vm = open("TANK_1")
+        val book = vm.state.value.tankArchives.single()
+        vm.quick.open(book.arcid, known = book)
+        vm.quick.rate(2)
+        withTimeout(10_000) { vm.state.first { it.tankArchives.single().rating == 2 } }
+        assertTrue(!vm.state.value.loading)
+        assertTrue("x" in closed) // the library reads its card again
+    }
+
+    @Test
     fun `closing reports the archive`() = main.runTest {
         val vm = open()
         ViewModelStore().apply { put("detail", vm) }.clear()

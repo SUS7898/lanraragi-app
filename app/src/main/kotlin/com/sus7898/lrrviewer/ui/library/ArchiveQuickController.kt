@@ -6,9 +6,11 @@ import com.sus7898.lrrviewer.data.ReadingProgress
 import com.sus7898.lrrviewer.data.ReadingProgressRepository
 import com.sus7898.lrrviewer.data.WriteAccess
 import com.sus7898.lrrviewer.data.api.Archive
+import com.sus7898.lrrviewer.data.api.Category
 import com.sus7898.lrrviewer.data.api.LrrApi
 import com.sus7898.lrrviewer.data.api.LrrException
 import com.sus7898.lrrviewer.data.api.userMessage
+import com.sus7898.lrrviewer.data.resumePage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -33,7 +35,8 @@ class ArchiveQuickController(
     private val settings: StateFlow<AppSettings>,
     private val access: WriteAccess = WriteAccess(settings),
     /** A quick action changed [Archive] (stars, NEW): lets the owner update its list in place. */
-    private val onArchiveChanged: (Archive) -> Unit = {},
+    private val onArchiveChanged: ((Archive) -> Unit)? = null,
+    onCategoriesChanged: (List<Category>) -> Unit = {},
 ) {
     data class QuickState(
         val arcid: String,
@@ -42,11 +45,25 @@ class ArchiveQuickController(
         val archive: Archive? = null,
         /** Non-null when opened from the continue-reading row or the history tab (enables 완독 / 기록 삭제). */
         val progress: ReadingProgress? = null,
+        /** This device's history row when opened from a library card, which does not offer to remove it. */
+        val local: ReadingProgress? = null,
         val loading: Boolean = false,
         /** Metadata could not be read (deleted on the server, offline): the reduced sheet. */
         val error: String? = null,
         val busy: Boolean = false,
-    )
+    ) {
+        val isTankoubon: Boolean get() = arcid.startsWith("TANK_")
+
+        private val position: ReadingProgress? get() = progress ?: local
+        private val pageCount: Int get() = archive?.pagecount?.takeIf { it > 0 } ?: position?.pageCount ?: 0
+
+        /** 0-based page "이어 읽기" will open on, 0 = from the start (unread or finished). */
+        val resumePage: Int get() = resumePage(pageCount, position?.page, archive?.progress ?: 0)
+
+        /** Not finished yet, and the number of its last page is known. */
+        val canComplete: Boolean
+            get() = error == null && !isTankoubon && pageCount > 0 && !(position?.isCompleted ?: (archive?.isCompleted == true))
+    }
 
     /** A snackbar line; [undoable] = offer "실행 취소" ([undo]). */
     data class Notice(val text: String, val undoable: Boolean = false, val id: Long = System.nanoTime())
@@ -57,6 +74,9 @@ class ArchiveQuickController(
     private val _notice = MutableStateFlow<Notice?>(null)
     val notice: StateFlow<Notice?> = _notice.asStateFlow()
 
+    /** "카테고리에 추가…", also opened from the details screen. */
+    val categories = CategoryPicker(scope, api, favorites, access, notify = { _notice.value = Notice(it) }, onCategoriesChanged)
+
     /** Metadata read for archives that were not in the caller's list; small LRU. */
     private val cache = object : LinkedHashMap<String, Archive>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Archive>?): Boolean = size > CACHE_SIZE
@@ -66,11 +86,11 @@ class ArchiveQuickController(
     private var watchJob: Job? = null
 
     /**
-     * The last "완독으로 표시" while its snackbar is up: [previous] for [undo], and the server progress to send once the
+     * The last "완독으로 표시" while its snackbar is up: [done] for [undo], and the server progress to send once the
      * snackbar ends without undo ([consumeNotice]). Sending it earlier would make the reader reopen an undone book at the
      * last page (the start page is max(local, server)).
      */
-    private data class PendingCompletion(val noticeId: Long, val arcid: String, val previous: ReadingProgress, val pageCount: Int)
+    private data class PendingCompletion(val noticeId: Long, val done: ReadingProgressRepository.Completion)
 
     private var pending: PendingCompletion? = null
 
@@ -94,7 +114,7 @@ class ArchiveQuickController(
             loading = archive == null,
         )
         if (archive == null) load(arcid)
-        if (row != null) watch(arcid)
+        if (!arcid.startsWith("TANK_")) watch(arcid, fromHistory = row != null)
         if (!favorites.state.value.loaded) scope.launch { favorites.refresh() }
     }
 
@@ -125,17 +145,19 @@ class ArchiveQuickController(
         }
     }
 
-    /** Keeps the header in step with the history row (reader, sync); closes the sheet when the row is deleted. */
-    private fun watch(arcid: String) {
+    /** Keeps the sheet in step with the history row (reader, sync); one opened from the history closes when the row is deleted. */
+    private fun watch(arcid: String, fromHistory: Boolean) {
         watchJob = scope.launch {
             progress.recent
                 .map { rows -> rows.firstOrNull { it.arcid == arcid } }
                 .distinctUntilChanged()
                 .collect { row ->
-                    if (row == null) {
-                        if (_state.value?.arcid == arcid) close()
+                    if (fromHistory) {
+                        if (row != null) updateIfOpen(arcid) { it.copy(progress = row) } else if (_state.value?.arcid == arcid) close()
                     } else {
-                        updateIfOpen(arcid) { it.copy(progress = row) }
+                        // `recent` ends after some hundred rows; an older one is read by itself.
+                        val local = row ?: attempt { progress.get(arcid) }
+                        updateIfOpen(arcid) { it.copy(local = local) }
                     }
                 }
         }
@@ -156,14 +178,7 @@ class ArchiveQuickController(
             updateIfOpen(s.arcid) { it.copy(busy = true) }
             try {
                 block(s)
-                if (reload) {
-                    val fresh = attempt { api.metadata(s.arcid) }
-                    if (fresh != null) {
-                        synchronized(cache) { if (cache.containsKey(s.arcid)) cache[s.arcid] = fresh }
-                        updateIfOpen(s.arcid) { it.copy(archive = fresh) }
-                        onArchiveChanged(fresh)
-                    }
-                }
+                if (reload) reloadArchive(s.arcid)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -174,38 +189,52 @@ class ArchiveQuickController(
         }
     }
 
+    private suspend fun reloadArchive(arcid: String) {
+        val fresh = attempt { api.metadata(arcid) } ?: return
+        synchronized(cache) { if (cache.containsKey(arcid)) cache[arcid] = fresh }
+        updateIfOpen(arcid) { it.copy(archive = fresh) }
+        onArchiveChanged?.invoke(fresh)
+    }
+
     fun rate(rating: Int?) = edit("평점 저장 실패", reload = true) { api.setRating(it.arcid, rating) }
 
     fun toggleFavorite() = edit("즐겨찾기 변경 실패", reload = false) { favorites.toggle(it.arcid) }
 
-    fun toggleNew() = edit("NEW 변경 실패", reload = true) { s ->
+    fun toggleNew() = edit("신규 표시 변경 실패", reload = true) { s ->
         val a = s.archive ?: return@edit
         if (a.isnew) api.clearNew(a.arcid) else api.setNew(a.arcid)
+    }
+
+    /** Swaps the sheet for the category list. */
+    fun openCategories() {
+        val s = _state.value ?: return
+        close()
+        categories.open(s.arcid, s.title)
     }
 
     // ------------------------------------------------------------------ local history actions
 
     /**
-     * Moves the history row to its last page so it leaves the continue-reading row. The snackbar offers "실행 취소"; when it
+     * Moves the history row to its last page, or adds one for a book never read here, and closes the sheet, which would cover
+     * the snackbar. That offers "실행 취소"; when it
      * ends without undo and "서버에 읽기 진행률 저장" is on for a server that tracks progress, the server progress goes to the
-     * last page too (never undone afterwards: server progress only moves forward).
+     * last page too (never undone afterwards: server progress only moves forward) and the card is read again.
      */
     fun markCompleted() {
         val s = _state.value ?: return
-        val row = s.progress ?: return
+        close()
         // An earlier completion whose snackbar is being replaced: it is final now.
         pending?.let { commitServerProgress(it) }
         pending = null
         scope.launch {
             try {
-                val previous = progress.markCompleted(row.arcid, s.archive?.pagecount)
-                if (previous == null) {
+                val done = progress.markCompleted(s.arcid, s.title, s.archive?.pagecount)
+                if (done == null) {
                     _notice.value = Notice("페이지 수를 몰라 완독으로 표시하지 못했습니다.")
                     return@launch
                 }
-                val count = previous.pageCount.takeIf { it > 0 } ?: s.archive?.pagecount ?: 0
                 val notice = Notice("완독으로 표시함", undoable = true)
-                pending = PendingCompletion(notice.id, row.arcid, previous, count)
+                pending = PendingCompletion(notice.id, done)
                 _notice.value = notice
             } catch (e: CancellationException) {
                 throw e
@@ -221,7 +250,7 @@ class ArchiveQuickController(
         pending = null
         scope.launch {
             try {
-                progress.restore(p.previous)
+                progress.undoCompletion(p.done)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -231,9 +260,11 @@ class ArchiveQuickController(
     }
 
     private fun commitServerProgress(p: PendingCompletion) {
-        if (p.pageCount <= 0 || !settings.value.syncProgress) return
+        if (!settings.value.syncProgress) return
         scope.launch {
-            if (tracksProgress()) attempt { api.updateProgress(p.arcid, p.pageCount) }
+            if (!tracksProgress()) return@launch
+            attempt { api.updateProgress(p.done.arcid, p.done.pageCount) } ?: return@launch
+            if (onArchiveChanged != null) reloadArchive(p.done.arcid)
         }
     }
 

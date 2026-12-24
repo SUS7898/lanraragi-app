@@ -85,6 +85,7 @@ fun AppRoot(graph: AppGraph, settings: AppSettings) {
                 onBack = dropUnlessResumed { navController.popBackStack() },
                 onOpenReader = { page -> navController.openReader(route.id, page) },
                 onOpenArchive = { other -> navController.navigate(ArchiveRoute(other)) },
+                onReadArchive = { other, page -> navController.openReader(other, page) },
                 onOpenPages = { navController.navigate(PagesRoute(route.id)) },
                 onSearchTag = { tag ->
                     graph.pendingLibraryRequest.value = LibraryRequest.Search(tag, originArchiveId = route.id)

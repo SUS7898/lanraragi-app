@@ -43,6 +43,8 @@ class LibraryViewModelTest {
     private val searchUrls = java.util.Collections.synchronizedList(mutableListOf<okhttp3.HttpUrl>())
     private val metadataRequests = java.util.concurrent.CopyOnWriteArrayList<String>()
     @Volatile private var hasPassword = 1
+    private val randomUrls = java.util.concurrent.CopyOnWriteArrayList<okhttp3.HttpUrl>()
+    @Volatile private var randomRows = ""
     private val savedSorts = mutableListOf<Pair<String, String>>()
     /** Status of the second page (`start` > 0) and of the category list. */
     @Volatile private var moreCode = 200
@@ -82,6 +84,10 @@ class LibraryViewModelTest {
                         // Page 1: 3 raw rows, one malformed (no arcid) -> 2 decoded + 1 skipped. Page 2: 2 rows.
                         val data = if (start == "0") """[{"arcid":"a"},{"title":"broken"},{"arcid":"b"}]""" else """[{"arcid":"c"},{"arcid":"d"}]"""
                         MockResponse().setBody("""{"data":$data,"recordsFiltered":5,"recordsTotal":5}""")
+                    }
+                    url.encodedPath == "/api/search/random" -> {
+                        randomUrls += url
+                        MockResponse().setBody("""{"data":[$randomRows],"recordsTotal":1}""")
                     }
                     url.encodedPath == "/api/categories/bookmark_link" -> MockResponse().setBody("""{"category_id":"","success":1}""")
                     url.encodedPath == "/api/categories" -> {
@@ -635,6 +641,46 @@ class LibraryViewModelTest {
         assertEquals("fresh b", vm.state.value.items[1].title)
         assertEquals(searches, searchStarts.size)
         assertEquals(listOf("b"), metadataRequests.toList())
+    }
+
+    private suspend fun random(vm: LibraryViewModel): String? {
+        var picked: String? = null
+        vm.random { picked = it }
+        withTimeout(10_000) { while (picked == null && vm.state.value.message == null) delay(10) }
+        return picked
+    }
+
+    @Test
+    fun `random follows every filter of the view`() = main.runTest {
+        val vm = newVm()
+        loaded(vm, "a")
+        randomRows = """{"arcid":"r1"}"""
+        assertEquals("r1", random(vm))
+        assertEquals("false", randomUrls.last().queryParameter("hidecompleted"))
+
+        vm.setQuery(vm.state.value.query.copy(hideCompleted = true, newOnly = true))
+        // An old server that ignores the parameter: the finished one is not taken.
+        randomRows = """{"arcid":"done","progress":90,"pagecount":100},{"arcid":"r2","progress":10,"pagecount":100}"""
+        assertEquals("r2", random(vm))
+        assertEquals("true", randomUrls.last().queryParameter("hidecompleted"))
+        assertEquals("true", randomUrls.last().queryParameter("newonly"))
+        randomRows = """{"arcid":"done","progress":90,"pagecount":100}"""
+        assertNull(random(vm))
+        vm.consumeMessage(vm.state.value.message!!)
+        randomRows = ""
+        assertNull(random(vm))
+        assertEquals("조건에 맞는 작품이 없습니다.", vm.state.value.message)
+    }
+
+    @Test
+    fun `random with a rating filter picks from the complete list of the view`() = main.runTest {
+        val vm = newVm()
+        loaded(vm, "a")
+        vm.setMinRating(3) // nothing in the mock library is rated
+        withTimeout(10_000) { vm.state.first { !it.loading && !it.refreshing && it.items.isEmpty() } }
+        assertNull(random(vm))
+        assertEquals("조건에 맞는 작품이 없습니다.", vm.state.value.message)
+        assertEquals(0, randomUrls.size)
     }
 
     @Test

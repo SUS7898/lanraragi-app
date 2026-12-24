@@ -58,6 +58,9 @@ data class Archive(
 
     val isCompleted: Boolean get() = pagecount > 0 && progress >= pagecount
 
+    /** What the server's `hidecompleted` hides: more than 85 % read. Tankoubons are never hidden. */
+    val countsAsRead: Boolean get() = !isTankoubon && pagecount > 0 && progress > pagecount * 0.85
+
     val tocEntries: List<TocEntry>
         get() = (toc as? JsonArray)?.mapNotNull { el ->
             val o = el as? JsonObject ?: return@mapNotNull null

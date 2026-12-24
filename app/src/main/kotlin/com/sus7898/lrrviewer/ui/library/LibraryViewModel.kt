@@ -150,7 +150,11 @@ class LibraryViewModel(
     private var scrollOffset = 0
 
     /** Long-press quick sheet (cards, continue-reading row); its edits update the card in place. */
-    val quick = ArchiveQuickController(viewModelScope, api, favorites, progress, settings, access, onArchiveChanged = ::replaceArchive)
+    val quick = ArchiveQuickController(viewModelScope, api, favorites, progress, settings, access, onArchiveChanged = ::replaceArchive) { list ->
+        // The names, and who is in: the results shown are not fetched again even when they are one of these categories.
+        categoriesLoaded = true
+        _state.update { it.copy(categories = list) }
+    }
 
     init {
         refresh()
@@ -521,15 +525,41 @@ class LibraryViewModel(
         loadMore()
     }
 
-    fun random(onResult: (Archive?) -> Unit) {
+    /**
+     * Picks one of the archives the current view stands for, whatever its filters; a line of text when there is none. The
+     * server cannot filter by rating, but such a view is always complete, so the pick is made here.
+     */
+    fun random(onPick: (String) -> Unit) {
         viewModelScope.launch {
-            val result = runCatching { api.random(_state.value.query, 1).firstOrNull() }.getOrNull()
-            onResult(result)
+            val s = _state.value
+            val q = s.query
+            try {
+                val found = when {
+                    !q.hasRatingFilter -> api.random(q, if (q.hideCompleted) RANDOM_CANDIDATES else 1)
+                    s.loading || s.refreshing || s.error != null -> api.search(q, start = 0).items
+                    else -> s.items
+                }
+                // An old server may ignore "완독 숨김" here.
+                val pick = found.filter { !q.hideCompleted || q.hasRatingFilter || !it.countsAsRead }.randomOrNull()
+                when {
+                    pick != null -> onPick(pick.arcid)
+                    found.isNotEmpty() -> showMessage("안 읽은 작품을 고르지 못했습니다. 다시 눌러 보세요.")
+                    else -> showMessage("조건에 맞는 작품이 없습니다.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showMessage("무작위 선택 실패: ${e.userMessage()}")
+            }
         }
     }
 
     fun consumeError() = _state.update { it.copy(error = null) }
-    fun consumeMessage() = _state.update { it.copy(message = null) }
+
+    private fun showMessage(text: String) = _state.update { it.copy(message = text) }
+
+    /** The line [shown] is gone from the screen; a newer one stays. */
+    fun consumeMessage(shown: String) = _state.update { if (it.message == shown) it.copy(message = null) else it }
 
     // ------------------------------------------------------------------ single cards
 
@@ -602,6 +632,9 @@ class LibraryViewModel(
 
         /** Items a saved view keeps beyond its first visible one ([pushCurrentView]). */
         const val KEEP_AFTER_SCROLL = 200
+
+        /** Asked for at once when finished ones may be among them. */
+        private const val RANDOM_CANDIDATES = 10
 
         private const val KEY_FILTER = "library_filter"
         private const val KEY_CATEGORY = "library_category"

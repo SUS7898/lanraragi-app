@@ -224,6 +224,57 @@ class ArchiveQuickControllerTest {
         assertTrue(seen().none { it.startsWith("PUT /api/archives/x/progress/") || it == "GET /api/info" })
     }
 
+    // ------------------------------------------------------------------ library cards (docs/design/2026-12-bundle-b.md B4)
+
+    @Test
+    fun `a library card can be finished without a history row, and undo removes the row again`() = runBlocking<Unit> {
+        val c = controller()
+        c.open("x", known = Archive(arcid = "x", title = "X", pagecount = 20))
+        assertTrue(c.state.value!!.canComplete)
+        c.markCompleted()
+        val n = withTimeout(5_000) { c.notice.first { it?.undoable == true }!! }
+        assertNull(c.state.value) // closed: the sheet would cover the snackbar
+        assertTrue(progress.get("x")!!.isCompleted)
+        c.undo(n.id)
+        c.consumeNotice(n.id)
+        waitFor("row gone") { runBlocking { progress.get("x") } == null }
+        assertTrue(dao.tombstoneRows.value.isEmpty())
+        delay(200)
+        assertEquals(0, progressPuts())
+    }
+
+    @Test
+    fun `finishing for good reads the card again after the server knows`() = runBlocking<Unit> {
+        val changed = Collections.synchronizedList(mutableListOf<Archive>())
+        val c = ArchiveQuickController(scope, api, FavoritesRepository(api, settings), progress, settings, onArchiveChanged = { changed += it })
+        c.open("x", known = Archive(arcid = "x", title = "X", pagecount = 20))
+        c.markCompleted()
+        val n = withTimeout(5_000) { c.notice.first { it?.undoable == true }!! }
+        c.consumeNotice(n.id)
+        waitFor("card changed") { changed.size == 1 }
+        val order = seen().filter { it.contains("/archives/x/") }
+        assertEquals(listOf("PUT /api/archives/x/progress/20", "GET /api/archives/x/metadata"), order)
+    }
+
+    @Test
+    fun `the read row says where reading goes on`() = runBlocking<Unit> {
+        val known = Archive(arcid = "x", title = "X", pagecount = 20, progress = 5)
+        val c = controller()
+        c.open("x", known = known)
+        assertEquals(4, c.state.value!!.resumePage)
+        assertNull(c.state.value!!.local)
+        progress.record("x", "X", 9, 20)
+        waitFor("follows the reader") { c.state.value?.resumePage == 9 }
+        assertNull(c.state.value!!.progress) // no "기록에서 삭제" on a library card
+        progress.remove("x")
+        waitFor("stays open without the row") { c.state.value?.resumePage == 4 }
+        c.open("x", known = known.copy(progress = 20))
+        assertEquals(0, c.state.value!!.resumePage)
+        assertTrue(!c.state.value!!.canComplete)
+        c.open("TANK_1", known = Archive(arcid = "TANK_1", pagecount = 200))
+        assertTrue(!c.state.value!!.canComplete)
+    }
+
     @Test
     fun `the sheet follows the history row and closes when it is deleted elsewhere`() = runBlocking {
         progress.record("x", "X", 4, 20)

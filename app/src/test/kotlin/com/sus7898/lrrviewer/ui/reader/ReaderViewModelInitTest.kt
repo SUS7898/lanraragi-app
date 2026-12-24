@@ -409,9 +409,9 @@ class ReaderViewModelInitTest {
     fun `undoing the completion mark opens the book where it was`() = main.runTest {
         val progress = history()
         progress.record(ID, "t", 1, 3)
-        val before = progress.markCompleted(ID, null)!!
+        val before = progress.markCompleted(ID, "t", null)!!
         assertEquals(0, open(requested = -1, local = null, server = 2, progress = progress).state.value.currentPage)
-        progress.restore(before)
+        progress.undoCompletion(before)
         assertEquals(1, open(requested = -1, local = null, server = 2, progress = progress).state.value.currentPage)
     }
 

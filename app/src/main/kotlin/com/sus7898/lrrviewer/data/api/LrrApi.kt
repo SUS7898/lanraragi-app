@@ -152,6 +152,7 @@ class LrrApi(
             if (query.category.isNotBlank()) addQueryParameter("category", query.category)
             addQueryParameter("newonly", query.newOnly.toString())
             addQueryParameter("untaggedonly", query.untaggedOnly.toString())
+            addQueryParameter("hidecompleted", query.hideCompleted.toString())
             addQueryParameter("groupby_tanks", query.groupTanks.toString())
         }.build()
         val raw: RawSearchResult = getJson(url)

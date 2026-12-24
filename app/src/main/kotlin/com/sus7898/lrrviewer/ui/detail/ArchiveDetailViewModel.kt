@@ -11,6 +11,7 @@ import com.sus7898.lrrviewer.data.api.Archive
 import com.sus7898.lrrviewer.data.api.LrrApi
 import com.sus7898.lrrviewer.data.api.TankoubonFull
 import com.sus7898.lrrviewer.data.api.userMessage
+import com.sus7898.lrrviewer.ui.library.ArchiveQuickController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -26,7 +27,7 @@ class ArchiveDetailViewModel(
     settings: StateFlow<AppSettings>,
     val id: String,
     private val access: WriteAccess = WriteAccess(settings),
-    /** This screen is gone: the card of [id] may be out of date. */
+    /** The library card of this archive may be out of date (called when the screen is gone). */
     private val onClosed: (String) -> Unit = {},
 ) : ViewModel() {
 
@@ -49,6 +50,12 @@ class ArchiveDetailViewModel(
 
     private val _state = MutableStateFlow(UiState(canEdit = access.allowed))
     val state = _state.asStateFlow()
+
+    /** Long press on a book of a tankoubon, and "카테고리에 추가…" of an archive. */
+    val quick = ArchiveQuickController(viewModelScope, api, favorites, progress, settings, access, onArchiveChanged = { fresh ->
+        _state.update { s -> s.copy(tankArchives = s.tankArchives.map { if (it.arcid == fresh.arcid) fresh else it }) }
+        onClosed(fresh.arcid) // the library may show this book too
+    })
 
     /** Resumes of the screen so far. The screen forgets its own state while the reader is on top; this survives. */
     private var resumes = 0

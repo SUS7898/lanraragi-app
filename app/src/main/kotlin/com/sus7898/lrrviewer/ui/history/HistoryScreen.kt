@@ -114,9 +114,9 @@ fun HistoryScreen(
             favorites = graph.favorites,
             snackbar = snackbar,
             onOpenDetail = onOpenArchive,
-            onReadFromStart = { id ->
+            onRead = { id, page ->
                 graph.readerQueue.value = entries.map { it.arcid }
-                onOpenReader(id, 0)
+                onOpenReader(id, page)
             },
         )
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))

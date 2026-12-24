@@ -80,14 +80,14 @@ fun SettingsScreen(graph: AppGraph, onOpenCategoryOrder: () -> Unit, onOpenServe
             StepperRow("미리 불러올 페이지 수", settings.prefetchPages, 0..10, subtitle = "다음 페이지를 백그라운드에서 스트리밍해 디스크 캐시에 저장") { v -> update { it.copy(prefetchPages = v) } }
             StepperRow("모바일 데이터에서 미리 불러올 페이지 수", settings.prefetchPagesMetered, 0..10, subtitle = "종량제 네트워크(모바일 데이터, 핫스팟)에서는 위 값 대신 사용") { v -> update { it.copy(prefetchPagesMetered = v) } }
             SwitchRow("서버에 읽기 진행률 저장", settings.syncProgress, "서버의 '서버 측 진행률 추적'이 켜져 있을 때만 동작") { v -> update { it.copy(syncProgress = v) } }
-            SwitchRow("읽기 시작 시 NEW 표시 해제", settings.clearNewOnRead) { v -> update { it.copy(clearNewOnRead = v) } }
+            SwitchRow("읽기 시작 시 신규 표시 해제", settings.clearNewOnRead) { v -> update { it.copy(clearNewOnRead = v) } }
             KeyboardHelpItem()
             SwitchRow("페이지 넘김 애니메이션", settings.animatePageTurn, "탭·키로 넘길 때 미끄러지듯 (슬라이더·목차 이동은 즉시)") { v -> update { it.copy(animatePageTurn = v) } }
         }
 
         item {
             SectionTitle("서재")
-            SwitchRow("탄코본(묶음)으로 그룹화", settings.groupByTankoubon, "묶음에 속한 아카이브를 한 항목으로 표시") { v -> update { it.copy(groupByTankoubon = v) } }
+            SwitchRow("묶음으로 모아 보기", settings.groupByTankoubon, "묶음에 속한 아카이브를 한 항목으로 표시") { v -> update { it.copy(groupByTankoubon = v) } }
             SwitchRow("목록으로 보기", settings.libraryListView, "표지 격자 대신 제목·태그가 보이는 목록 (서재의 보기 칩으로도 전환)") { v -> update { it.copy(libraryListView = v) } }
             SwitchRow("'이어 읽기' 줄 표시", settings.showContinueReading, "필터 없는 서재 맨 위에 다 읽지 않은 작품") { v -> update { it.copy(showContinueReading = v) } }
             StepperRow("썸네일 최소 너비 (dp)", settings.gridMinColumnDp, 80..240, step = 20, subtitle = "작을수록 한 줄에 더 많이 표시") { v -> update { it.copy(gridMinColumnDp = v) } }
@@ -255,7 +255,7 @@ private fun KeyboardHelpItem() {
                         "← ↑ PgUp Shift+Space Backspace · 이전 미디어 키 : 이전",
                         "Home / End : 첫 페이지 / 마지막 페이지",
                         "M · 메뉴 키 · 마우스 오른쪽 클릭 : 메뉴 보이기/숨기기",
-                        "G : 페이지 목록   W : 연속 보기 전환",
+                        "G : 전체 페이지   W : 연속 보기 전환",
                         "A · 재생/일시정지 키 : 웹툰 자동 스크롤",
                         "Esc : 리더 나가기",
                         "휠 · 터치패드 두 손가락 스크롤 : 페이지 넘김 (웹툰은 그대로 스크롤)",

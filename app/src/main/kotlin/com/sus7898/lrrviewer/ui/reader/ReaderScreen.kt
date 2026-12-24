@@ -676,7 +676,7 @@ private fun ReaderBottomBar(
                         contentDescription = if (mode.isContinuous) "한 장씩 넘겨 보기" else "연속으로 보기 (웹툰처럼 끌어서)",
                     )
                 }
-                IconButton(onClick = onGrid) { Icon(Icons.Filled.GridView, contentDescription = "페이지 목록") }
+                IconButton(onClick = onGrid) { Icon(Icons.Filled.GridView, contentDescription = "전체 페이지") }
                 IconButton(onClick = onToc, enabled = hasToc) { Icon(Icons.AutoMirrored.Filled.List, contentDescription = "목차") }
                 IconButton(onClick = onSettings) { Icon(Icons.Filled.Tune, contentDescription = "뷰어 설정") }
             }
@@ -750,7 +750,7 @@ private fun PageGridSheet(
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(Modifier.fillMaxHeight(0.85f)) {
             Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("페이지 목록", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Text("전체 페이지", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 if (thumbs == ThumbState.Generating) {
                     CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(8.dp))

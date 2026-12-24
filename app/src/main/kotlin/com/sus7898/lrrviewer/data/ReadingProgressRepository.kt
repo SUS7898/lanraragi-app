@@ -19,6 +19,20 @@ data class ReadingProgress(
     val isCompleted: Boolean get() = pageCount > 0 && page >= pageCount - 1
 }
 
+/**
+ * Page (0-based) on which "이어 읽기" opens a book of [count] pages: the later of [local] (page in this device's history, null =
+ * none) and [server] (1-based, 0 = unread), or the start of a finished book. Rules 2-5 of docs/DESIGN.md §5d.
+ */
+fun resumePage(count: Int, local: Int?, server: Int): Int {
+    val last = if (count > 0) count - 1 else Int.MAX_VALUE
+    return when {
+        local == null -> if (server - 1 >= last) 0 else maxOf(server - 1, 0) // finished elsewhere: read again
+        local >= last -> 0 // finished here: read again
+        // Finished on another device only: the last page. Page 0 would pull the finished book back to page 1 on the server.
+        else -> maxOf(local, server - 1, 0).coerceAtMost(last)
+    }
+}
+
 /** History deletions are remembered this long so a linked sync file can carry them to the other device. */
 const val TOMBSTONE_TTL_MS = 90L * 24 * 60 * 60 * 1000
 
@@ -37,30 +51,38 @@ class ReadingProgressRepository(
     suspend fun setReadingModeOverride(arcid: String, mode: ReadingMode?) =
         dao.setReadingModeOverride(serverId, arcid, mode?.name)
 
+    /** What [markCompleted] did, for [undoCompletion]. [previous] = the row before, null when there was none. */
+    data class Completion(val arcid: String, val previous: ReadingProgress?, val pageCount: Int)
+
     /**
-     * Moves the existing row of [arcid] to its last page ("완독으로 표시"). The page count is the row's own, else
-     * [pageCountHint] (the server's `pagecount`). Returns the row as it was before, for undo ([restore]); null when nothing
-     * changed (no row, or the page count is unknown).
+     * "완독으로 표시": puts [arcid] on its last page, with a new row called [title] when it was never read here. The page count
+     * is the row's own, else [pageCountHint] (the server's `pagecount`). Null when it is unknown; nothing changed then.
      */
-    suspend fun markCompleted(arcid: String, pageCountHint: Int?): ReadingProgress? {
-        val previous = get(arcid) ?: return null
-        val count = previous.pageCount.takeIf { it > 0 } ?: pageCountHint?.takeIf { it > 0 } ?: return null
-        record(arcid, previous.title, count - 1, count)
-        return previous
+    suspend fun markCompleted(arcid: String, title: String, pageCountHint: Int?): Completion? {
+        val previous = get(arcid)
+        val count = previous?.pageCount?.takeIf { it > 0 } ?: pageCountHint?.takeIf { it > 0 } ?: return null
+        record(arcid, previous?.title ?: title, count - 1, count)
+        return Completion(arcid, previous, count)
     }
 
-    /** Undo of [markCompleted]: writes [previous] back (position and reading mode); `lastReadAt` becomes now. */
-    suspend fun restore(previous: ReadingProgress) = dao.upsert(
-        ReadingProgressEntity(
-            serverId = serverId,
-            arcid = previous.arcid,
-            title = previous.title,
-            page = previous.page,
-            pageCount = previous.pageCount,
-            lastReadAt = System.currentTimeMillis(),
-            readingModeOverride = previous.readingModeOverride?.name,
-        ),
-    )
+    /**
+     * Writes the row before [completion] back (position and reading mode); `lastReadAt` becomes now. A row that did not exist
+     * goes away without a tombstone: a deletion in the sync file would also wipe the progress of the other device.
+     */
+    suspend fun undoCompletion(completion: Completion) {
+        val previous = completion.previous ?: return dao.delete(serverId, completion.arcid)
+        dao.upsert(
+            ReadingProgressEntity(
+                serverId = serverId,
+                arcid = previous.arcid,
+                title = previous.title,
+                page = previous.page,
+                pageCount = previous.pageCount,
+                lastReadAt = System.currentTimeMillis(),
+                readingModeOverride = previous.readingModeOverride?.name,
+            ),
+        )
+    }
 
     /** Deletes one row and leaves a tombstone so sync removes it on the other device too. */
     suspend fun remove(arcid: String) = dao.deleteWithTombstone(serverId, listOf(arcid), System.currentTimeMillis())

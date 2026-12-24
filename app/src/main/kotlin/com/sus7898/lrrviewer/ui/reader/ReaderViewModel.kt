@@ -13,6 +13,7 @@ import com.sus7898.lrrviewer.data.ReadingMode
 import com.sus7898.lrrviewer.data.continuousToggle
 import com.sus7898.lrrviewer.data.isContinuous
 import com.sus7898.lrrviewer.data.prefetchCount
+import com.sus7898.lrrviewer.data.resumePage
 import com.sus7898.lrrviewer.data.ReadingProgressRepository
 import com.sus7898.lrrviewer.data.WriteAccess
 import com.sus7898.lrrviewer.data.api.Archive
@@ -194,14 +195,7 @@ class ReaderViewModel(
         val current = if (loadedOnce) _state.value.currentPage else saved.get<Int>(KEY_PAGE)
         if (current != null) return current.coerceIn(0, count - 1)
         if (requestedPage >= 0) return requestedPage.coerceIn(0, count - 1)
-        val server = (archive?.progress ?: 0) - 1
-        val last = count - 1
-        return when {
-            localPage == null -> if (server >= last) 0 else maxOf(server, 0) // finished elsewhere: read again
-            localPage >= last -> 0 // finished here: read again
-            // Finished on another device only: the last page. Page 0 would pull the finished book back to page 1 on the server.
-            else -> maxOf(localPage, server, 0).coerceAtMost(last)
-        }
+        return resumePage(count, localPage, archive?.progress ?: 0)
     }
 
     fun effectiveReadingMode(settings: AppSettings): ReadingMode = _state.value.readingModeOverride ?: settings.readingMode

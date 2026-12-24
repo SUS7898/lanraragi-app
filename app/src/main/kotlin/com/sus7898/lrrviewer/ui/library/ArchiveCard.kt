@@ -47,7 +47,7 @@ fun ArchiveCard(
                         .padding(6.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    if (archive.isnew) Badge { Text("NEW") }
+                    if (archive.isnew) Badge { Text("신규") }
                     if (archive.isTankoubon) Badge(containerColor = MaterialTheme.colorScheme.tertiary) { Text("묶음") }
                 }
                 if (favorite) {
@@ -146,7 +146,7 @@ fun ArchiveListRow(
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (archive.isnew) Badge { Text("NEW") }
+                if (archive.isnew) Badge { Text("신규") }
                 if (archive.isTankoubon) Badge(containerColor = MaterialTheme.colorScheme.tertiary) { Text("묶음") }
                 if (favorite) Icon(Icons.Filled.Favorite, contentDescription = "즐겨찾기", tint = Color(0xFFE53935), modifier = Modifier.size(16.dp))
                 archive.rating?.let { Text("★ $it", style = MaterialTheme.typography.labelMedium, color = Color(0xFFFFA000)) }

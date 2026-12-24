@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,7 +42,9 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -110,6 +113,17 @@ fun LibraryScreen(
     var confirmScan by remember { mutableStateOf(false) }
     var searchFocused by remember { mutableStateOf(false) }
     val suggestions = remember(state.tagStats, state.searchText) { SearchSuggest.suggest(state.tagStats, state.searchText) }
+
+    // The field keeps the cursor and the IME composition; the ViewModel owns the text. A text it set itself (a tapped
+    // suggestion, ✕, Back) comes in with the cursor at its end. Compared with the ViewModel's newest text: `state` lags one
+    // frame behind the keyboard, and copying that back would swallow letters.
+    var searchField by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(vm.state.value.searchText.withCursorAtEnd()) }
+    LaunchedEffect(vm) {
+        vm.state.collect {
+            val text = vm.state.value.searchText
+            if (text != searchField.text) searchField = text.withCursorAtEnd()
+        }
+    }
 
     // The continue-reading row is item 0 of the grid when shown; scroll positions are stored without it.
     val showContinueReading = settings.showContinueReading && !state.hasActiveFilters && continueReading.isNotEmpty()
@@ -191,7 +205,12 @@ fun LibraryScreen(
     }
 
     LaunchedEffect(state.message) {
-        state.message?.let { snackbar.showSnackbar(it); vm.consumeMessage() }
+        val text = state.message ?: return@LaunchedEffect
+        try {
+            snackbar.showSnackbar(text)
+        } finally {
+            vm.consumeMessage(text)
+        }
     }
 
     LaunchedEffect(state.error) {
@@ -206,8 +225,11 @@ fun LibraryScreen(
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             OutlinedTextField(
-                value = state.searchText,
-                onValueChange = vm::onSearchTextChange,
+                value = searchField,
+                onValueChange = {
+                    searchField = it
+                    vm.onSearchTextChange(it.text)
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -361,10 +383,7 @@ fun LibraryScreen(
 
         FloatingActionButton(
             onClick = {
-                vm.random { archive ->
-                    if (archive != null) onOpenArchive(archive.arcid)
-                    else scope.launch { snackbar.showSnackbar("무작위 선택에 실패했습니다") }
-                }
+                vm.random { openArchive(it) }
             },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -376,10 +395,10 @@ fun LibraryScreen(
             favorites = graph.favorites,
             snackbar = snackbar,
             onOpenDetail = onOpenArchive,
-            onReadFromStart = { id ->
+            onRead = { id, page ->
                 val inList = state.items.filter { !it.isTankoubon }.map { it.arcid }
                 graph.readerQueue.value = if (id in inList) inList else continueReading.map { it.arcid }
-                onOpenReader(id, 0)
+                onOpenReader(id, page)
             },
         )
 
@@ -398,6 +417,8 @@ fun LibraryScreen(
         )
     }
 }
+
+private fun String.withCursorAtEnd() = TextFieldValue(this, TextRange(length))
 
 /** One line about the server scan below the filters, until it is closed; nothing when no scan was asked for. */
 @Composable
@@ -539,7 +560,7 @@ private fun FilterRow(
             }
         }
 
-        FilterChip(selected = q.newOnly, onClick = { onQuery(q.copy(newOnly = !q.newOnly)) }, label = { Text("신규만") })
+        FilterChip(selected = q.newOnly, onClick = { onQuery(q.copy(newOnly = !q.newOnly)) }, label = { Text("신규") })
         FilterChip(selected = q.untaggedOnly, onClick = { onQuery(q.copy(untaggedOnly = !q.untaggedOnly)) }, label = { Text("미태그") })
         FilterChip(selected = q.hideCompleted, onClick = { onQuery(q.copy(hideCompleted = !q.hideCompleted)) }, label = { Text("완독 숨김") })
 
