@@ -133,7 +133,8 @@ val date = 1000 * (getNSTag(arc.tags, "date_added")?.first()?.toLong() ?: 0)
 | 진행률 | `PUT /api/archives/{id}/progress/{page}` | **1-based**. 서버가 진행률 추적 꺼져 있으면 오류 → 무시 |
 | NEW 플래그 | `DELETE/PUT /api/archives/{id}/isnew` | |
 | 카테고리 | `GET /api/categories` | `pinned`가 0/1 또는 문자열 |
-| 탄코본 | `GET /api/tankoubons/{id}/full` | `{result:{id,name,summary,tags,archives,full_data:[Archive]}}` |
+| 묶음(tankoubon) | `GET /api/tankoubons/{id}/full` | `{result:{id,name,summary,tags,archives,full_data:[Archive]}}` |
+| 묶음 순서 | `GET /api/archives/{id}/tankoubons` → `{tankoubons:["TANK_…"]}`, `GET /api/tankoubons/{id}` → `{archives:[id…]}` | 구서버는 앞의 것이 404, 뒤의 것은 `{result:{archives}}` |
 | 북마크 링크 | `GET /api/categories/bookmark_link` → `{category_id}` (""=없음), `PUT /api/categories/bookmark_link/{id}` 🔑 | 구서버는 404 |
 | 카테고리 편집 | `PUT /api/categories?name&pinned` 🔑 → `{category_id}`, `PUT/DELETE /api/categories/{catId}/{arcid}` 🔑 | 정적 카테고리의 `archives`에 멤버 arcid |
 | 메타데이터 수정 | `PUT /api/archives/{id}/metadata` (title, tags, summary) 🔑 | **덮어쓰기** — 세 값을 항상 함께 보낼 것(form body) |
@@ -222,6 +223,8 @@ v0.1.5: 동기화 파일·백업 · 카드 빠른 메뉴 · 리더 마지막 페
 - **메뉴 자동 숨김**: 책을 연 뒤 첫 앞으로 넘김/스크롤에서 한 번. 점프(슬라이더·목차·격자·Home/End)와 뒤로 넘김은 세지 않는다. 판별은 각 리더가 하고(`onForward`), 손가락은 중첩 스크롤(`DragWatcher`)로 본다: 앱이 시작한 스크롤은 거기로 오지 않는다.
 - **끝에서**: `endAction`(순수 함수). 새로 누른 키·탭 첫 번째 = 끝 카드, 두 번째 = 다음 작품. 누르고 있는 키는 아무것도 안 하고, 휠·손가락은 카드까지만. 앞 넘김이 끝나기 전에 눌러 둔 입력은 버린다(`PageStep.at`).
   카드는 메뉴가 보이거나 끝에서 더 넘기려 했을 때만. ✕는 그 리더 동안. 연속 모드도 같다.
+- **다음 권**(`data/NextArchiveResolver`): 묶음 순서 → 제목 번호(`SeriesTitle`, 순수 함수) → 열어 온 목록(`readerQueue`). 마지막 3쪽에서 한 번 조회하고 앞의 둘은 합쳐 8초까지, 실패는 조용히 다음 단계로.
+  확실하지 않은 제목(연도·해상도·범위·부제가 뒤에 붙은 것)은 번호가 없는 것으로 본다: 틀린 "다음 권"이 목록으로 돌아가는 것보다 나쁘다. 카드 문구는 "다음 권" / "다음 작품".
 - **"다음 작품"으로 열린 리더**는 `ReaderRoute.menus = false`로 메뉴 없이 시작한다.
 - **제목 탭 = 상세**(`ArchiveRoute`를 리더 위에). 가려진 리더는 구성에서 빠지며 창 상태를 복구하고, 돌아오면 다시 설정한다(세션 ref-count). 상세·전체 페이지에서 리더를 열면 아래 리더는 스택에서 뺀다(`openReader`).
 

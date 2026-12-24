@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.sus7898.lrrviewer.data.AppSettings
 import com.sus7898.lrrviewer.data.NetworkMeter
+import com.sus7898.lrrviewer.data.NextArchiveResolver
 import com.sus7898.lrrviewer.data.PageImageStore
 import com.sus7898.lrrviewer.data.PageInfoRepository
 import com.sus7898.lrrviewer.data.PageSize
@@ -39,7 +40,7 @@ class ReaderViewModel(
     val arcId: String,
     /** Start page (0-based) for the first load, or -1 = where reading stopped (the later of local and server). */
     private val requestedPage: Int,
-    /** Ids of the list this archive was opened from; the entry after [arcId] becomes the "next archive". */
+    /** Ids of the list this archive was opened from; continues there when no next volume is found ([NextArchiveResolver]). */
     private val queue: List<String> = emptyList(),
     /** Holds the current page, so a reader recreated after process death does not go back to [requestedPage]. */
     private val saved: SavedStateHandle = SavedStateHandle(),
@@ -55,6 +56,7 @@ class ReaderViewModel(
         /** Outlives the ViewModel; used to flush progress from onCleared(). */
         val appScope: CoroutineScope,
         val network: NetworkMeter = NetworkMeter { false },
+        val nextArchive: NextArchiveResolver = NextArchiveResolver(api),
     )
 
     data class UiState(
@@ -71,8 +73,10 @@ class ReaderViewModel(
         val pageSizes: Map<Int, PageSize> = emptyMap(),
         /** Pages whose file could not be read for its size; a webtoon row waits for the size and offers a retry. */
         val sizeFailures: Set<Int> = emptySet(),
-        /** Metadata of the archive that follows in the queue, loaded when the last pages come into view. */
+        /** The archive to read after this one, looked up when the last pages come into view. */
         val nextArchive: Archive? = null,
+        /** [nextArchive] is the next volume of this series, not just the next entry of the list. */
+        val nextIsVolume: Boolean = false,
         /** The next archive is being looked up. */
         val nextPending: Boolean = false,
         /** Rating of this archive (`rating:N` tag); shown on the last page. */
@@ -83,7 +87,7 @@ class ReaderViewModel(
         val busy: Boolean = false,
     ) {
         val pageCount: Int get() = pages.size
-        val nextLabel: String get() = "다음 작품"
+        val nextLabel: String get() = if (nextIsVolume) "다음 권" else "다음 작품"
     }
 
     private val _state = MutableStateFlow(UiState())
@@ -295,16 +299,15 @@ class ReaderViewModel(
         ensureSize(index)
     }
 
-    /** Within the last three pages: fetch the title/thumbnail of the next archive once so the end card is ready. */
+    /** Within the last three pages: look the next archive up once so the end card is ready. */
     private fun maybeLoadNext(index: Int) {
         val s = _state.value
         if (nextLoaded || s.pages.isEmpty() || index < s.pageCount - 3) return
-        val nextId = nextArchiveIn(queue, arcId) ?: return
         nextLoaded = true
         viewModelScope.launch {
             _state.update { it.copy(nextPending = true) }
-            val next = runCatching { deps.api.metadata(nextId) }.getOrNull() ?: Archive(arcid = nextId)
-            _state.update { it.copy(nextArchive = next, nextPending = false) }
+            val next = deps.nextArchive.resolve(arcId, archive?.displayTitle, queue)
+            _state.update { it.copy(nextArchive = next?.archive, nextIsVolume = next?.isVolume == true, nextPending = false) }
         }
     }
 
@@ -374,12 +377,5 @@ class ReaderViewModel(
          * own route argument there and take it for a restored page (TROUBLESHOOTING K-12).
          */
         private const val KEY_PAGE = "reader_current_page"
-
-        /** The entry after [current] in [queue], skipping tankoubons; null when absent or [current] is not queued. */
-        fun nextArchiveIn(queue: List<String>, current: String): String? {
-            val i = queue.indexOf(current)
-            if (i < 0) return null
-            return queue.drop(i + 1).firstOrNull { !it.startsWith("TANK_") }
-        }
     }
 }

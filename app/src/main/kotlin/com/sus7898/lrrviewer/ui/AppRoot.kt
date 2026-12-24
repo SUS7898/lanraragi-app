@@ -28,6 +28,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.sus7898.lrrviewer.AppGraph
 import com.sus7898.lrrviewer.data.AppSettings
+import com.sus7898.lrrviewer.data.NextArchiveResolver
 import com.sus7898.lrrviewer.ui.common.rememberResumeTick
 import com.sus7898.lrrviewer.ui.detail.ArchiveDetailScreen
 import com.sus7898.lrrviewer.ui.detail.PageOverviewScreen
@@ -39,6 +40,7 @@ import com.sus7898.lrrviewer.ui.settings.ServerScanScreen
 import com.sus7898.lrrviewer.ui.settings.ServerSetupScreen
 import com.sus7898.lrrviewer.update.UpdateManager
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
 
 // Type-safe routes (Navigation Compose 2.8+). Add new screens here, never as string routes.
@@ -101,6 +103,7 @@ fun AppRoot(graph: AppGraph, settings: AppSettings) {
                 onOpenNext = { nextId ->
                     // Not from a reader that is already fading out: popUpTo finds nothing then, and a book opens by itself.
                     if (entry.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                        graph.readerQueue.update { NextArchiveResolver.queueWith(it, route.id, nextId) }
                         navController.navigate(ReaderRoute(nextId, menus = false)) { popUpTo<ReaderRoute> { inclusive = true } }
                     }
                 },

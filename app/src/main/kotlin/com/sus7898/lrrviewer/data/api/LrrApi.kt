@@ -296,9 +296,18 @@ class LrrApi(
     /** Number of archives flagged NEW (`recordsFiltered` of a `newonly` search, one page). */
     suspend fun newCount(): Int = search(SearchQuery(newOnly = true, groupTanks = false), start = 0).filtered
 
+    /** Ids of the tankoubons that contain archive [id]. Throws 404 on servers without this endpoint. */
+    suspend fun tankoubonsOf(id: String): List<String> = getJson<ArchiveTankoubons>(api("archives", id, "tankoubons").build()).tankoubons
+
+    /** Archive ids of tankoubon [id] in its own order, without their metadata. */
+    suspend fun tankoubonOrder(id: String): List<String> {
+        val r: TankoubonOrder = getJson(api("tankoubons", id).build())
+        return r.result?.archives ?: r.archives
+    }
+
     suspend fun tankoubon(id: String): Pair<TankoubonFull, List<Archive>> {
         val resp: TankoubonFullResponse = getJson(api("tankoubons", id, "full").build())
-        val tank = resp.result ?: throw LrrException.HttpError(200, "탄코본 정보가 비어 있습니다.")
+        val tank = resp.result ?: throw LrrException.HttpError(200, "묶음 정보가 비어 있습니다.")
         var archives = decodeArchives(tank.full_data).first
         if (archives.isEmpty() && tank.archives.isNotEmpty()) {
             archives = tank.archives.mapNotNull { aid -> runCatching { metadata(aid) }.getOrNull() }

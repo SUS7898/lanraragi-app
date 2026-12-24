@@ -54,7 +54,11 @@ L10은 특정 extra가 아니라 extra·data 전체를 버린다(이 Activity는
 - **읽기 방향 버튼**: 순환 대신 메뉴(6개 모드 + "기본값 따름").
 - 규칙 준수: 창 상태는 세션 효과 한 곳(ref-count), 키는 `ReaderKeyEvents` 경유, 긴 수명 collect의 스크롤은 `scrollIgnoringInterruption`.
 
-## B3. 다음 권 찾기 (F3) — 대기(stage 2)
+## B3. 다음 권 찾기 (F3) — ✅ 구현됨(stage 2)
+변경 이유(서버 소스 `Model/Search.pm`·openapi 확인):
+- 아래의 `filter="prefix"`는 쓸 수 없다. 큰따옴표는 **제목 전체가 그 글자와 같은** 것만 찾아 다음 권이 절대 나오지 않는다. 따옴표 없이 보내고, 검색 문법 문자(`,` `"` `*` `%` `?` `$` 대괄호 등)는 "아무 글자 하나"(`?`)로 바꾼다.
+- 접두어가 짧으면 결과가 한 페이지를 넘으므로 다음 번호가 나올 때까지 3페이지까지 본다. 단위(권/화/숫자만)가 다르면 다음 권으로 보지 않는다. 같은 번호가 둘이면 뒤 표시(예: [한글])가 같은 것.
+- 이번 권이 묶음의 마지막이면 제목으로, 그것도 없으면 목록으로. 목록에 없던 권을 열면 목록의 현재 책 뒤에 끼워 넣어, 시리즈가 끝나면 원래 목록으로 이어진다. 묶음·제목 조회는 합쳐서 8초까지.
 `ReaderViewModel`의 다음 작품 결정을 `data/NextArchiveResolver`로 분리. 순서:
 1. **묶음**: `GET /api/archives/{id}/tankoubons`(구현 전 openapi로 응답 형태 확인)로 속한 묶음을 찾고, 그 묶음 순서에서 현재 다음 권.
 2. **제목**: 순수 함수 `SeriesTitle.parse(title) → (prefix, number)?` — "제목 3권", "제목 3화", "Title v03", "Title Vol.3", "Title 12", "Title (3)", "Title #3", 전각 숫자, 0 채움. `GET /api/search?filter="prefix"&sortby=title`의 첫 페이지에서 같은 정규화 접두어이고 번호가 현재보다 큰 것 중 최소.

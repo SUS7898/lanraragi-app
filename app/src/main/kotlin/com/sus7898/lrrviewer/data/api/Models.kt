@@ -263,6 +263,14 @@ data class TankoubonFull(
     val full_data: List<JsonElement> = emptyList(),
 )
 
+/** `GET /api/archives/{id}/tankoubons`: ids of the tankoubons that contain the archive. */
+@Serializable
+data class ArchiveTankoubons(val tankoubons: List<String> = emptyList())
+
+/** `GET /api/tankoubons/{id}`: only the archive order matters here. Older servers wrap everything in `result`. */
+@Serializable
+data class TankoubonOrder(val archives: List<String> = emptyList(), val result: TankoubonFull? = null)
+
 @Serializable
 data class OperationResponse(
     @Serializable(with = LenientStringSerializer::class) val operation: String = "",
