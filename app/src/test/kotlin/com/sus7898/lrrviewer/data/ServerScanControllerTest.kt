@@ -544,6 +544,14 @@ class ServerScanControllerTest {
     }
 
     @Test
+    fun `a plugin cannot set the rating or the added date`() = runBlocking<Unit> {
+        resultOverride["u1"] = """{"state":"finished","task":"run_plugin","args":["chaika","u1"],"result":{"success":1,"data":{"new_tags":"rating:5, date_added:1, artist:z"}}}"""
+        val c = controller()
+        runToEnd(c)
+        assertEquals("date_added:1700000000, artist:z", puts().single()["tags"])
+    }
+
+    @Test
     fun `title is replaced, a blank summary keeps the old one`() = runBlocking<Unit> {
         resultOverride["u1"] = """{"state":"finished","task":"run_plugin","args":["chaika","u1"],"result":{"success":1,"data":{"new_tags":"","title":"New title","summary":"  "}}}"""
         val c = controller()

@@ -437,7 +437,10 @@ class ServerScanController(
         }
     }
 
-    private suspend fun writePluginResult(arcid: String, newTags: String, newTitle: String?, newSummary: String?): Boolean {
+    private suspend fun writePluginResult(arcid: String, rawTags: String, rawTitle: String?, rawSummary: String?): Boolean {
+        val newTags = PluginResultFilter.tags(rawTags)
+        val newTitle = PluginResultFilter.title(rawTitle)
+        val newSummary = PluginResultFilter.summary(rawSummary)
         if (newTags.isBlank() && newTitle == null && newSummary.isNullOrBlank()) return false
         val fresh = api.metadata(arcid)
         val tags = listOf(fresh.tags.orEmpty().trim().trim(','), newTags).filter { it.isNotBlank() }.joinToString(", ")

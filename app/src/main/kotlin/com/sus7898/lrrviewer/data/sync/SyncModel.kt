@@ -13,7 +13,8 @@ import kotlinx.serialization.Serializable
 /**
  * The settings that travel between devices. Deliberately excluded: server URL setting and API key (secret; a phone
  * may use the LAN address and a tablet the HTTPS one — which is also why "allow plain HTTP" stays per device), cache size, grid width, list/grid view, library sort and brightness
- * (per device), app lock / hide-in-recents (security, per device), update/sync bookkeeping.
+ * (per device), app lock / hide-in-recents and the automatic update check (security, per device: a sync file must not be able
+ * to switch updates off), update/sync bookkeeping. Files of older versions still hold `autoCheckUpdates`; it is ignored.
  */
 @Serializable
 data class SyncedSettings(
@@ -36,7 +37,6 @@ data class SyncedSettings(
     val colorFilter: String = ColorFilterMode.NONE.name,
     val animatePageTurn: Boolean = true,
     val showContinueReading: Boolean = true,
-    val autoCheckUpdates: Boolean = true,
     val updateOnUnmeteredOnly: Boolean = true,
     val webtoonGapDp: Int = 0,
     val autoScrollSpeed: Int = 3,
@@ -61,7 +61,6 @@ data class SyncedSettings(
         colorFilter = enumOr(colorFilter, s.colorFilter),
         animatePageTurn = animatePageTurn,
         showContinueReading = showContinueReading,
-        autoCheckUpdates = autoCheckUpdates,
         updateOnUnmeteredOnly = updateOnUnmeteredOnly,
         webtoonGapDp = webtoonGapDp.coerceIn(0, 32),
         autoScrollSpeed = autoScrollSpeed.coerceIn(1, 10),
@@ -88,7 +87,6 @@ data class SyncedSettings(
             colorFilter = s.colorFilter.name,
             animatePageTurn = s.animatePageTurn,
             showContinueReading = s.showContinueReading,
-            autoCheckUpdates = s.autoCheckUpdates,
             updateOnUnmeteredOnly = s.updateOnUnmeteredOnly,
             webtoonGapDp = s.webtoonGapDp,
             autoScrollSpeed = s.autoScrollSpeed,
@@ -160,14 +158,37 @@ data class MergeResult(
 
 /** Pure merge rules, kept free of Android types so they are unit-tested. */
 object SyncMerge {
+    /** Clocks of two devices may differ; a day covers a wrong time zone too. */
+    const val FUTURE_TOLERANCE_MS = 24L * 60 * 60 * 1000
+
     /**
      * Newer side wins for settings, category order and the recent-search list; each history row keeps the newer
      * lastReadAt; a deletion (tombstone) removes a row unless that row was read again after the deletion.
+     *
+     * Times more than [FUTURE_TOLERANCE_MS] after [now] come from a wrong clock or a tampered file. They would win every merge
+     * for good, so such an entry of [remote] is ignored. On this device such a change time counts as [now] and a tombstone is
+     * ignored; a history row keeps its time until the book is read again.
      */
     fun plan(
         local: SyncSnapshot,
         remote: SyncSnapshot,
-    ): Pair<MergeResult, SyncSnapshot> {
+        now: Long = System.currentTimeMillis(),
+    ): Pair<MergeResult, SyncSnapshot> = planTrusted(withoutFutureTimes(local, now, instead = now).copy(progress = local.progress), withoutFutureTimes(remote, now, instead = 0L))
+
+    /** [snapshot] with the change times after the limit set to [instead]; history rows and tombstones from the future are left out. */
+    private fun withoutFutureTimes(snapshot: SyncSnapshot, now: Long, instead: Long): SyncSnapshot {
+        val limit = now + FUTURE_TOLERANCE_MS
+        fun time(t: Long) = if (t > limit) instead else t
+        return snapshot.copy(
+            settingsChangedAt = time(snapshot.settingsChangedAt),
+            categoryOrderChangedAt = time(snapshot.categoryOrderChangedAt),
+            searchesChangedAt = time(snapshot.searchesChangedAt),
+            progress = snapshot.progress.filter { it.lastReadAt <= limit },
+            deletedProgress = snapshot.deletedProgress.filterValues { it <= limit },
+        )
+    }
+
+    private fun planTrusted(local: SyncSnapshot, remote: SyncSnapshot): Pair<MergeResult, SyncSnapshot> {
         // Files written before userinfo was stripped may still hold `user:pass@host`; plan() must see the same server.
         val remoteServer = serverId(remote.server)
         val localServer = serverId(local.server)

@@ -1,10 +1,13 @@
 package com.sus7898.lrrviewer.data.sync
 
 import com.sus7898.lrrviewer.data.AppSettings
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 class SyncMergeTest {
 
@@ -135,6 +138,64 @@ class SyncMergeTest {
         assertEquals(4, there.prefetchPagesMetered)
         assertFalse(there.updateOnUnmeteredOnly)
         assertEquals(10, SyncedSettings(prefetchPagesMetered = 999).applyTo(AppSettings()).prefetchPagesMetered)
+    }
+
+    private val day = SyncMerge.FUTURE_TOLERANCE_MS
+    private val now = 1_000_000_000_000L
+
+    @Test
+    fun `entries of the file from the future are ignored`() {
+        val late = now + day + 1
+        val remote = SyncSnapshot(
+            server = "nas.example.com",
+            settings = SyncedSettings(readingMode = "LTR"),
+            settingsChangedAt = late,
+            categoryOrder = listOf("b", "a"),
+            categoryOrderChangedAt = late,
+            recentSearches = listOf("evil"),
+            searchesChangedAt = late,
+            progress = listOf(SyncedProgress("x", page = 0, pageCount = 10, lastReadAt = late)),
+            deletedProgress = mapOf("y" to late),
+        )
+        val (result, merged) = SyncMerge.plan(local, remote, now)
+        assertFalse(result.changedAnything)
+        assertEquals(local, merged.copy(progress = merged.progress.sortedBy { it.arcid }))
+
+        // One day is within what two clocks may differ.
+        val near = now + day
+        val accepted = remote.copy(settingsChangedAt = near, deletedProgress = mapOf("y" to near), progress = emptyList())
+        val (applied, _) = SyncMerge.plan(local, accepted, now)
+        assertTrue(applied.settingsApplied)
+        assertEquals(1, applied.progressDeleted)
+    }
+
+    @Test
+    fun `a wrong clock of this device does not win forever`() {
+        val broken = local.copy(settingsChangedAt = now * 2, categoryOrderChangedAt = now * 2, searchesChangedAt = now * 2, deletedProgress = mapOf("z" to now * 2))
+        val remote = SyncSnapshot(server = "nas.example.com", progress = listOf(SyncedProgress("z", "Z", page = 1, pageCount = 5, lastReadAt = now - 1)))
+        val (result, healed) = SyncMerge.plan(broken, remote, now)
+        assertEquals(listOf(now, now, now), listOf(healed.settingsChangedAt, healed.categoryOrderChangedAt, healed.searchesChangedAt))
+        assertEquals(1, result.progressUpdated)
+        assertTrue(SyncMerge.plan(healed, remote.copy(settings = SyncedSettings(readingMode = "LTR"), settingsChangedAt = now + 5), now + 10).first.settingsApplied)
+    }
+
+    @Test
+    fun `the automatic update check stays on this device and old files still open`() {
+        val json = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true } // as in SyncManager
+        val old = """{"app":"lrrviewer","format":1,"settings":{"readingMode":"LTR","autoCheckUpdates":false},"settingsChangedAt":200}"""
+        val remote = json.decodeFromString(SyncSnapshot.serializer(), old)
+        val merged = SyncMerge.plan(local, remote, now).second.settings.applyTo(AppSettings())
+        assertEquals("LTR", merged.readingMode.name)
+        assertTrue(merged.autoCheckUpdates)
+        assertFalse(json.encodeToString(SyncSnapshot.serializer(), remote).contains("autoCheckUpdates"))
+        assertEquals(SyncedSettings.from(AppSettings(autoCheckUpdates = false)), SyncedSettings.from(AppSettings(autoCheckUpdates = true)))
+    }
+
+    @Test
+    fun `a file over the limit is refused while reading`() {
+        assertEquals("abc", "abc".byteInputStream().readAtMost(3).decodeToString())
+        val e = assertThrows(IOException::class.java) { ByteArray(200_000).inputStream().readAtMost(199_999) }
+        assertTrue(e.message!!.contains("너무 큽니다"))
     }
 
     @Test

@@ -10,6 +10,7 @@ import com.sus7898.lrrviewer.data.ReadingMode
 import com.sus7898.lrrviewer.data.ReadingProgress
 import com.sus7898.lrrviewer.data.ReadingProgressRepository
 import com.sus7898.lrrviewer.data.SettingsRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -95,6 +96,8 @@ class SyncManager(
         }
         if (result.categoryOrderApplied) {
             categoryOrder.save(merged.categoryOrder)
+        }
+        if (merged.categoryOrderChangedAt != local.categoryOrderChangedAt) {
             settings.edit { it.copy(categoryOrderChangedAt = merged.categoryOrderChangedAt) }
         }
         // Deletions first (each one is a no-op if the row was read again after it), then newer rows from the file.
@@ -122,7 +125,7 @@ class SyncManager(
     // ------------------------------------------------------------------ files (SAF)
 
     private suspend fun readText(uri: Uri): String? = withContext(Dispatchers.IO) {
-        context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+        context.contentResolver.openInputStream(uri)?.use { it.readAtMost(MAX_SYNC_FILE_BYTES).toString(Charsets.UTF_8) }
     }
 
     private suspend fun writeText(uri: Uri, text: String) = withContext(Dispatchers.IO) {
@@ -196,6 +199,9 @@ class SyncManager(
             val message = block()
             _status.value = Status.Done(System.currentTimeMillis(), message)
             message
+        } catch (e: CancellationException) {
+            _status.value = Status.Idle // the settings screen that started it is gone
+            throw e
         } catch (e: Exception) {
             val message = when (e) {
                 is SecurityException -> "파일 접근 권한이 없어졌습니다. 동기화 파일을 다시 연결하세요."
