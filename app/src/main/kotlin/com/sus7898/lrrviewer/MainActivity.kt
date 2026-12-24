@@ -1,6 +1,7 @@
 package com.sus7898.lrrviewer
 
 import android.annotation.SuppressLint
+import android.os.Build
 import android.os.Bundle
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -26,15 +27,17 @@ class MainActivity : FragmentActivity() {
     private val graph: AppGraph get() = (application as App).graph
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        dropIntentPayload()
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContent {
             val settings by graph.settingsState.collectAsStateWithLifecycle()
             val locked by graph.appLock.locked.collectAsStateWithLifecycle()
-            // FLAG_SECURE: blank recent-apps thumbnail and no screenshots, while the setting is on.
-            LaunchedEffect(settings.hideInRecents) {
-                if (settings.hideInRecents) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            val privacy = recentsPrivacy(settings, Build.VERSION.SDK_INT)
+            LaunchedEffect(privacy) {
+                if (privacy.secureWindow) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!privacy.hidePreview)
             }
             LrrTheme(themeMode = settings.themeMode) {
                 Box(Modifier.fillMaxSize()) {
@@ -45,12 +48,26 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    /**
+     * This activity takes no input: the launcher sends none, and coming back from the installer or a file picker creates no
+     * new intent. But it is exported, and Navigation reads the starting intent: the extra
+     * `android-support-nav:controller:deepLinkIds` (with `deepLinkArgs` / `deepLinkExtras`) opens any screen with any
+     * arguments, so another app could open one (review finding L10). Everything goes, before Navigation or a saved state
+     * handle looks at it. Replacing the extras does not unpack them, so a hostile Parcelable cannot crash the start.
+     */
+    private fun dropIntentPayload() {
+        intent?.apply {
+            replaceExtras(null as Bundle?)
+            setDataAndType(null, null)
+        }
+    }
+
     // Sync with the linked file when the app comes to the foreground (pull the other device's changes) and
     // when it leaves it (push ours). Starts are throttled so rotating or a quick app switch does not re-sync.
     override fun onStart() {
         super.onStart()
         val now = System.currentTimeMillis()
-        graph.appLock.onForeground(now)
+        graph.appLock.onForeground()
         if (now - graph.settingsState.value.lastSyncAt > 30_000) {
             graph.scope.launch { graph.sync.syncIfLinked() }
         }
@@ -59,7 +76,7 @@ class MainActivity : FragmentActivity() {
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations) {
-            graph.appLock.onBackground(System.currentTimeMillis())
+            graph.appLock.onBackground()
             graph.scope.launch { graph.sync.syncIfLinked() }
         }
     }

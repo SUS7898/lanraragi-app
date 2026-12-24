@@ -569,6 +569,20 @@
 - 동기화·백업 파일은 5MB까지만 읽는다(기록 약 2만 건). 넘으면 "파일이 너무 큽니다"로 끝난다.
 - **L9**: 플러그인 결과의 `rating:`·`date_added:`는 저장하지 않는다(별점과 정렬 기준을 바꾼다). 200자 넘는 태그 제외, 새 태그 합계 16KB·제목 500자·요약 8KB(`PluginResultFilter`). 이미 있던 태그는 건드리지 않는다.
 
+### M-6. 앱 잠금과 API 키의 빈틈 (검토 L4·L5·L6·L10)
+- **L4**: 유예 시간을 벽시계로 재서 기기 시각을 되돌리면 잠기지 않았다. → `SystemClock.elapsedRealtime()`(시계는 `AppLock` 생성자로 주입).
+  같이 고침: 유예 안에 돌아온 뒤 `backgroundedAt`이 남아, 나중에 테마·언어 변경으로 Activity가 다시 만들어지면(중지 신호 없이 시작) 갑자기 잠겼다. 돌아올 때 지운다.
+- **L5**: 잠금이 풀린 기기를 잠깐 쥔 사람이 설정에서 API 키를 보고 잠금을 끌 수 있었다. → 저장된 키는 입력란에 넣지 않는다. 입력 중인 키도 `rememberSaveable`이 아니라 `remember`다(저장 상태는 평문으로 시스템에 넘어간다).
+  "앱 잠금" 끄기와 "최근 앱 화면에서 숨기기" 끄기는 `confirmIdentity`를 거친다. 잠금 화면과 같은 규칙이다: **인증할 수 없는 기기(화면 잠금을 없앰)에서는 묻지 않고 통과** — 잠금을 끄지 못하고 갇히는 일이 없어야 한다.
+- **L6**: 앱 잠금이 켜져 있으면 최근 앱 미리보기를 가린다. API 33+는 `setRecentsScreenshotEnabled(false)`라 스크린샷은 된다. 그 아래에는 방법이 `FLAG_SECURE`뿐이라 스크린샷도 막힌다.
+- **L10**: `MainActivity`는 런처라서 exported다. Navigation은 그래프를 처음 만들 때 시작 인텐트를 읽는다(`NavController.checkDeepLinkHandled` → `handleDeepLink(activity.intent)`).
+  - extra `android-support-nav:controller:deepLinkIds`(int 배열)가 있으면 그 목적지를 연다. `…:deepLinkArgs`, `…:deepLinkExtras`는 인자다. 목적지 id는 라우트에서 계산되는 값이라 다른 앱이 맞힐 수 있다.
+  - 인텐트의 data URI는 `addDeepLink`로 등록한 것하고만 비교한다. 타입 안전 라우트가 내부에 만드는 주소는 외부 인텐트와 비교하지 않는다고 소스 주석에 적혀 있고, 이 앱은 등록한 것이 없다.
+  - 출처: androidx-main의 `NavController.android.kt`·`NavDestinationImpl.kt`(2026-12-24). 거기에는 호출자를 확인하는 `shouldTrustIntent`도 있는데, 우리가 쓰는 **2.9.0에도 있는지는 확인하지 못했다**(Google Maven 차단). 있든 없든 막히도록 고쳤다.
+  - 해결: `onCreate`의 첫 줄에서 extra 전체와 data를 버린다. 이 Activity는 입력을 받지 않는다. 런처·설치 확인·파일 선택에서 돌아올 때는 새 인텐트가 없다(기존 Activity가 재개된다).
+    `replaceExtras(null)`은 extra를 풀지 않으므로 이상한 Parcelable로 시작을 죽일 수도 없다.
+  - 앞으로 알림이나 바로가기로 화면을 열게 되면, 여기서 우리 쪽 extra만 골라 읽은 뒤 버리도록 바꿔야 한다.
+
 ## H. 전체 코드 검토(2026-10-22, v0.1.7)에서 찾아 고친 결함
 
 ### H-1. 양면 보기에서 탭/키 "다음"이 같은 자리에서 멈춤, 마지막 짝의 마지막 페이지에 도달 못 함 (HIGH)

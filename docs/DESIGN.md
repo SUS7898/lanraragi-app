@@ -254,7 +254,9 @@ v0.1.5: 동기화 파일·백업 · 카드 빠른 메뉴 · 리더 마지막 페
 - Play Protect "알 수 없는 개발자" 경고는 Galaxy에서도 표시될 수 있음(무시 가능).
 
 ## 8. 보안 설계 요약
-- API 키: Android Keystore AES-256-GCM(`SecureStore`)으로 암호화해 DataStore에 저장.
+- API 키: Android Keystore AES-256-GCM(`SecureStore`)으로 암호화해 DataStore에 저장. 화면에는 다시 보여 주지 않는다(바꾸기·삭제만).
+- 앱 잠금: 유예 시간은 부팅 후 경과 시간으로, 최근 앱 미리보기 가림 포함. 보호를 끄는 설정은 인증(`confirmIdentity`)을 거치고, 인증이 불가능한 기기에서는 통과시킨다.
+- 외부 인텐트: `MainActivity`는 시작 인텐트의 extra·data를 모두 버린다(Navigation 딥링크로 내부 화면을 여는 경로 차단, TROUBLESHOOTING §M-6).
 - 네트워크 보안 구성: 시스템 CA + **사용자 설치 CA** 신뢰(자체 서명 HTTPS NAS 지원), 평문 허용
   (LAN 전제) + 앱 설정으로 차단 가능. 외부 노출 서버는 HTTPS 권고(UI 경고).
 - 요청이 갈 수 있는 곳: 서버로 보낸 요청은 다른 호스트로 리다이렉트되지 않고, https → http는 항상 거부(`ServerGuardInterceptor`). 서버가 준 페이지 URL은 같은 스킴·호스트·포트만. API 응답 64MB 상한(TROUBLESHOOTING §M-4).

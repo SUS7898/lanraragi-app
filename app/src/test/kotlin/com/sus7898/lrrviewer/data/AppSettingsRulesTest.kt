@@ -5,7 +5,16 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class NetworkMeterTest {
+class AppSettingsRulesTest {
+
+    @Test
+    fun `an empty key field keeps the stored key`() {
+        val s = AppSettings(apiKey = "stored")
+        assertEquals("stored", s.apiKeyOr(""))
+        assertEquals("stored", s.apiKeyOr("  "))
+        assertEquals("new", s.apiKeyOr(" new "))
+        assertEquals("", AppSettings().apiKeyOr(""))
+    }
 
     @Test
     fun `mobile data has its own prefetch count`() {

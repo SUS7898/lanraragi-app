@@ -2,6 +2,7 @@ package com.sus7898.lrrviewer
 
 import android.app.Application
 import android.content.Context
+import android.os.SystemClock
 import coil3.ImageLoader
 import coil3.annotation.ExperimentalCoilApi
 import coil3.disk.DiskCache
@@ -139,7 +140,7 @@ class AppGraph(private val app: Application) {
     val readerQueue = MutableStateFlow<List<String>>(emptyList())
 
     /** App lock (biometric / screen lock) state; see AppLock and ui/lock/LockScreen. */
-    val appLock = AppLock(settingsState)
+    val appLock = AppLock(settingsState, SystemClock::elapsedRealtime)
 
     /** Server rescan / tagging / thumbnails; kept here so progress survives leaving the screen. */
     val serverScan = ServerScanController(api, settingsState, scope)

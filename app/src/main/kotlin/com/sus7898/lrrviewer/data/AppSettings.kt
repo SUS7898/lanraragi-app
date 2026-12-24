@@ -116,3 +116,6 @@ data class AppSettings(
     val isServerConfigured: Boolean get() = serverUrl.isNotBlank()
     val isSyncLinked: Boolean get() = syncFileUri.isNotBlank()
 }
+
+/** The key the server form tests or saves with: the [typed] one, else the stored one, which is never shown. */
+fun AppSettings.apiKeyOr(typed: String): String = typed.trim().ifEmpty { apiKey }

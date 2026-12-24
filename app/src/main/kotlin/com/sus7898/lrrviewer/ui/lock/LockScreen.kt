@@ -22,6 +22,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import com.sus7898.lrrviewer.UserAuthenticator
+import com.sus7898.lrrviewer.confirmIdentity
 import com.sus7898.lrrviewer.ui.common.findActivity
 
 /** Weak biometrics (fingerprint/face) or the device PIN/pattern/password. Works on API 28+ with BiometricPrompt 1.1. */
@@ -31,8 +33,21 @@ private const val AUTHENTICATORS = BIOMETRIC_WEAK or DEVICE_CREDENTIAL
 fun canUseAppLock(context: Context): Boolean =
     BiometricManager.from(context).canAuthenticate(AUTHENTICATORS) == BiometricManager.BIOMETRIC_SUCCESS
 
+/** [UserAuthenticator] on the system's authentication sheet. */
+class BiometricAuthenticator(private val activity: FragmentActivity) : UserAuthenticator {
+    override val available: Boolean get() = canUseAppLock(activity)
+    override fun authenticate(title: String, onSuccess: () -> Unit, onError: (String) -> Unit) = showPrompt(activity, title, onSuccess, onError)
+}
+
+/** null outside a FragmentActivity, where no prompt can be shown. */
+@Composable
+fun rememberAuthenticator(): UserAuthenticator? {
+    val context = LocalContext.current
+    return remember(context) { (context.findActivity() as? FragmentActivity)?.let(::BiometricAuthenticator) }
+}
+
 /** Shows the system authentication sheet. [onError] receives a user-facing message (not called on cancel by the user). */
-fun authenticate(activity: FragmentActivity, title: String, onSuccess: () -> Unit, onError: (String) -> Unit) {
+private fun showPrompt(activity: FragmentActivity, title: String, onSuccess: () -> Unit, onError: (String) -> Unit) {
     val prompt = BiometricPrompt(
         activity,
         ContextCompat.getMainExecutor(activity),
@@ -66,15 +81,10 @@ fun LockScreen(onUnlocked: () -> Unit) {
 
 @Composable
 private fun LockContent(onUnlocked: () -> Unit) {
-    val context = LocalContext.current
-    val activity = remember(context) { context.findActivity() as? FragmentActivity }
+    val authenticator = rememberAuthenticator()
     var error by remember { mutableStateOf<String?>(null) }
 
-    fun ask() {
-        val a = activity ?: run { onUnlocked(); return } // cannot prompt without a FragmentActivity: fail open rather than trap the user
-        if (!canUseAppLock(a)) { onUnlocked(); return } // screen lock removed since the setting was turned on
-        authenticate(a, "LRR Viewer 잠금 해제", onSuccess = onUnlocked, onError = { error = it })
-    }
+    fun ask() = confirmIdentity(authenticator, "LRR Viewer 잠금 해제", onConfirmed = onUnlocked, onError = { error = it })
     // Ask once per lock (the device-credential screen can pause/resume the activity; asking on every resume would
     // re-open the prompt right after a cancel). The button asks again.
     LaunchedEffect(Unit) { ask() }
