@@ -58,7 +58,7 @@
 - 원인: 세션의 git 프록시가 지정된 작업 브랜치(`claude/lanraragi-android-viewer-0qsn5y`) 외의 ref(태그·main) push를 거부한다.
 - 해결: **태그는 사용자가 로컬 PC에서 올린다.** `git fetch origin && git tag vX.Y.Z <검증된 커밋 SHA> && git push origin vX.Y.Z`.
   GitHub API(`POST …/git/refs`)도 같은 프록시가 거부한다(사용자 승인 후 시도, HTTP 403 "Write access to this GitHub API path is not permitted"). 세션은 "검증된 SHA + 모의 실행(run id)"까지 준비해 넘긴다.
-  PC가 없을 때: GitHub 웹 → Releases → Draft a new release → 태그 `vX.Y.Z` 새로 만들기, Target을 해당 커밋으로 → Publish(태그 push 이벤트로 Release 워크플로가 돌고 게시 단계가 같은 릴리스에 APK를 붙인다 — 미검증, Immutable releases를 켰다면 쓰지 말 것).
+  PC가 없을 때: GitHub 웹 → Releases → Draft a new release → 태그 `vX.Y.Z` 새로 만들기, Target을 해당 커밋으로 → Publish(태그 push 이벤트로 Release 워크플로가 돌고 게시 단계가 같은 릴리스에 APK를 붙인다 — **v0.1.11에서 동작 확인**, run 51488914415. Target을 `main`으로 두면 옛 코드가 릴리스되니 반드시 작업 브랜치/검증 커밋으로. Immutable releases를 켰다면 쓰지 말 것).
 
 ## C. 빌드 / CI
 
