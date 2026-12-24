@@ -58,7 +58,7 @@ def nodes(retries=5):
 
 def label(ns=None):
     ns = nodes() if ns is None else ns
-    if find("전체 페이지", ns):  # the detail screen's progress row reads the same way
+    if find("서버 재추출", ns):  # the detail screen's progress row reads the same way
         return None
     for n in ns:
         m = LABEL.match(n["text"])
@@ -180,8 +180,8 @@ def ensure_chrome(want=True):
         key("M", 1.0)
 
 
-def set_mode(part, tries=8):
-    """Cycles this archive's reading mode with the bottom bar button until its description contains [part]."""
+def set_mode(part, tries=4):
+    """Picks this archive's reading mode [part] in the menu of the bottom bar button."""
     for _ in range(tries):
         ensure_chrome(True)
         time.sleep(0.5)
@@ -191,8 +191,21 @@ def set_mode(part, tries=8):
             continue
         if part in n["desc"]:
             return True
-        tap_xy(n["x"], n["y"], 2.0)
+        tap_xy(n["x"], n["y"], 1.2)
+        # Not "기본값 따름 (…)", which names a mode too.
+        n = next((x for x in nodes() if part in x["text"] and "기본값" not in x["text"]), None)
+        if n:
+            tap_xy(n["x"], n["y"], 2.0)
+        else:
+            key("BACK", 1.0)
     return False
+
+
+def end_card():
+    """The end card on the last page: only with the menus, or after a step past the end."""
+    ensure_chrome(True)
+    time.sleep(0.6)
+    return find("다 읽었어요") is not None
 
 
 # ---------------------------------------------------------------------------------------------------- scenarios
@@ -216,7 +229,7 @@ def all_archives():
         key("MOVE_END", 2.0)
         ns = nodes()
         ok(f"{title}: End reaches the last page", cur(ns) == total, label(ns))
-        ok(f"{title}: end card shown", find("다 읽었어요", ns) is not None)
+        ok(f"{title}: end card shown", end_card())
         print("  ", shot(shot_name + "_end"))
         healthy(title + " end")
         key("ESCAPE", 1.5)
@@ -265,7 +278,7 @@ def keys():
 
     key("G", 2.0)
     ns = nodes()
-    ok("G opens the page grid", find("페이지 목록", ns) is not None)
+    ok("G opens the page grid", find("전체 페이지", ns) is not None)
     print("  ", shot("keys_grid"))
     healthy("grid open")
     key("BACK", 1.5)
@@ -274,6 +287,7 @@ def keys():
     healthy("grid closed")
 
     key("W", 2.0)
+    ensure_chrome(True)
     ns = nodes()
     t = next((n["text"] for n in ns if LABEL.match(n["text"]) and "웹툰" in n["text"]), "")
     ok("W → webtoon override", "웹툰" in t or find("자동 스크롤", ns) is not None, t)
@@ -284,6 +298,7 @@ def keys():
     healthy("A auto-scroll on")
     key("A", 1.0)
     key("W", 2.0)
+    ensure_chrome(True)
     ns = nodes()
     ok("W → back to paging", find("자동 스크롤", ns) is None)
     healthy("W back")
@@ -395,16 +410,12 @@ def modes():
     key("MOVE_HOME", 1.2)
     ensure_chrome(True)
     seen = []
-    for i in range(7):
-        ns = nodes()
-        n = find("이 작품의 읽기 방향 전환", ns)
-        if not n:
-            ok("mode button visible", False)
-            show(ns)
-            break
-        m = n["desc"].split(":")[-1].strip()
+    for i, m in enumerate(("좌→우 넘김", "우→좌 넘김", "세로 넘김", "웹툰", "가로 연속 (좌→우", "가로 연속 (우→좌")):
+        if not ok(f"mode {m} picked", set_mode(m)):
+            show(nodes())
+            continue
         seen.append(m)
-        print("   mode:", m)
+        healthy(f"switch to {m}")
         key("DPAD_RIGHT", 1.5)
         key("DPAD_RIGHT", 1.5)
         print("  ", shot(f"mode_{i}"))
@@ -412,11 +423,7 @@ def modes():
         key("MOVE_END", 2.0)
         key("MOVE_HOME", 2.0)
         healthy(f"mode {m} jump")
-        ensure_chrome(True)
-        n = find("이 작품의 읽기 방향 전환")
-        tap_xy(n["x"], n["y"], 2.0)
-        healthy(f"switch from {m}")
-    ok("six modes cycled", len(set(seen)) == 6, seen)
+    ok("six modes picked", len(seen) == 6, seen)
     key("ESCAPE", 1.5)
 
 
@@ -673,20 +680,27 @@ def overview():
 
 
 def next_archive():
-    """Past the last page with the key → next archive; session ref-count must keep keys and window state."""
+    """Two presses past the last page → next archive (without menus); session ref-count must keep keys and window state."""
     clear_logs()
     if not open_reader("09 odd"):
         return
     key("MOVE_END", 2.5)
     ns = nodes()
     print("  ", shot("next_end"))
-    ok("next-archive card on the last page", find("다음 작품", ns) is not None)
-    key("DPAD_RIGHT", 4.0)
+    ensure_chrome(False)
+    time.sleep(0.6)
+    ok("no card over the last page by itself", find("다음 작품") is None)
+    key("DPAD_RIGHT", 1.5)
+    ns = nodes()
+    ok("the first press past the end shows the card", find("다음 작품", ns) is not None and find("다 읽었어요", ns) is not None)
+    shell("input keyevent --longpress KEYCODE_DPAD_RIGHT")  # one press and one repeat
+    time.sleep(3.0)
     ns = nodes()
     lab = label(ns)
     title = next((n["text"] for n in ns if n["text"][:2].isdigit() and " " in n["text"] and not LABEL.match(n["text"])), "")
     print("   after past-edge:", title, lab)
     ok("past the last page opens the next archive", lab is not None and lab[1] != 7, lab)
+    ok("the next reader starts without menus", not chrome(ns))
     healthy("next archive")
     a = cur(ns)
     key("DPAD_RIGHT", 1.5)
@@ -696,6 +710,60 @@ def next_archive():
     ns = nodes()
     print("   after Esc:", label(ns), [n["desc"] or n["text"] for n in ns][:5])
     healthy("next archive exit")
+    to_library()
+
+
+def reader_flow():
+    """Menus leave with the first page turn, the end card in webtoon mode, and the title opens the details (B2)."""
+    clear_logs()
+    if not open_reader("08 small"):
+        return
+    key("MOVE_HOME", 1.2)
+    ok("menus shown after opening, also after a jump", chrome())
+    key("DPAD_RIGHT", 1.5)
+    ok("the first page turn hides them", not chrome())
+    key("M", 1.0)
+    key("DPAD_RIGHT", 1.5)
+    ok("menus opened by hand stay", chrome())
+    before = cur()
+    n = find("08 small")
+    if ok("title in the bar", n is not None):
+        tap_xy(n["x"], n["y"], 3.0)
+        ok("the title opens the details", find("서버 재추출") is not None)
+        key("BACK", 3.0)
+        ns = nodes()
+        ok("Back returns to the same page", cur(ns) == before, f"{before}→{cur(ns)}")
+        key("DPAD_RIGHT", 1.5)
+        ok("keys work after the return", cur() != before)
+        # From those details the same book once more: one reader, and Back does not find the old one.
+        ensure_chrome(True)
+        n = find("08 small")
+        tap_xy(n["x"], n["y"], 3.0)
+        n = find("이어 읽기")
+        if ok("read on from the details", n is not None):
+            tap_xy(n["x"], n["y"], 1.5)
+            wait_reader()
+            key("BACK", 2.5)
+            ok("Back leaves to the first details", find("서버 재추출") is not None)
+    healthy("title")
+    if open_reader("08 small"):
+        set_mode("웹툰")
+        key("MOVE_END", 3.0)
+        ensure_chrome(False)
+        for _ in range(8):  # to the end of the tall last page, and one step further
+            if find("다음 작품"):
+                break
+            key("DPAD_DOWN", 1.5)
+        ok("webtoon: the card comes with a step past the end", find("다음 작품") is not None)
+        n = find("끝 카드 닫기")
+        if ok("the card has a close button", n is not None):
+            tap_xy(n["x"], n["y"], 1.2)
+            key("DPAD_UP", 1.5)
+            key("MOVE_END", 2.0)
+            ok("closed for this reader", not end_card())
+        healthy("webtoon end")
+        set_mode("우→좌 넘김")
+        key("ESCAPE", 2.0)
     to_library()
 
 
@@ -729,7 +797,7 @@ def phone():
         time.sleep(4)
 
 
-SCENARIOS = {f.__name__: f for f in (all_archives, keys, touch, interrupt, modes, rotate, recreate, background, webtoon, huge, overview, next_archive, monkey, phone)}
+SCENARIOS = {f.__name__: f for f in (all_archives, keys, touch, interrupt, modes, rotate, recreate, background, webtoon, huge, overview, next_archive, reader_flow, monkey, phone)}
 
 if __name__ == "__main__":
     for name in sys.argv[1:]:

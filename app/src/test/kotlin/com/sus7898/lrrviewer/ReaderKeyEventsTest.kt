@@ -1,6 +1,10 @@
 package com.sus7898.lrrviewer
 
 import android.view.KeyEvent
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -36,6 +40,29 @@ class ReaderKeyEventsTest {
     fun `back from a mouse opens the menus, every other back stays a real back`() {
         assertEquals(ReaderKey.TOGGLE_MENU, ReaderKeyEvents.map(KeyEvent.KEYCODE_BACK, shift = false, volumeKeys = true, fromMouse = true))
         assertNull(map(KeyEvent.KEYCODE_BACK))
+    }
+
+    @Test
+    fun `a held arrow repeats and says so, other keys fire once`() = runBlocking<Unit> {
+        val seen = mutableListOf<ReaderKeyPress>()
+        val collector = launch(Dispatchers.Unconfined, CoroutineStart.UNDISPATCHED) { ReaderKeyEvents.events.collect { seen += it } }
+        ReaderKeyEvents.enterReader()
+        try {
+            for (repeat in 0..2) ReaderKeyEvents.onKey(KeyEvent.KEYCODE_DPAD_RIGHT, isDown = true, repeat = repeat)
+            for (repeat in 0..2) ReaderKeyEvents.onKey(KeyEvent.KEYCODE_M, isDown = true, repeat = repeat)
+        } finally {
+            ReaderKeyEvents.exitReader()
+            collector.cancel()
+        }
+        assertEquals(
+            listOf(
+                ReaderKeyPress(ReaderKey.NEXT),
+                ReaderKeyPress(ReaderKey.NEXT, repeat = true),
+                ReaderKeyPress(ReaderKey.NEXT, repeat = true),
+                ReaderKeyPress(ReaderKey.TOGGLE_MENU),
+            ),
+            seen,
+        )
     }
 
     @Test

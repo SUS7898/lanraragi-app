@@ -32,6 +32,7 @@ def search():
     search_works("after a plain reader")
     open_reader("09 odd")
     key("MOVE_END", 2.5)
+    key("DPAD_RIGHT", 1.5)  # the end card
     key("DPAD_RIGHT", 4.0)
     print("   next reader:", label())
     key("ESCAPE", 2.5)

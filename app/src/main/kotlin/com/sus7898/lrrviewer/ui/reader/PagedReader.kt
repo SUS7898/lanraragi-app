@@ -33,9 +33,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -75,27 +77,53 @@ fun PagedReader(
     onTap: (TapZone) -> Unit,
     animatePageTurn: Boolean = true,
     onLongPress: (Int) -> Unit = {},
-    stepEvents: SharedFlow<Int> = MutableSharedFlow(),
-    onPastEdge: (forward: Boolean) -> Unit = {},
+    stepEvents: SharedFlow<PageStep> = MutableSharedFlow(),
+    /** A step past the last or before the first slot. */
+    onPastEdge: (PageStep) -> Unit = {},
+    /** The user turned a page forward (swipe, tap, key, wheel), not a jump to a page. */
+    onForward: () -> Unit = {},
 ) {
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val currentMode by rememberUpdatedState(mode)
+    val currentOnPastEdge by rememberUpdatedState(onPastEdge)
+    val currentOnForward by rememberUpdatedState(onForward)
+    val pullPx = with(LocalDensity.current) { 48.dp.toPx() }
+    // Swiping on at the last page: the pager has nothing left to scroll there. Page turns are reported further down.
+    val dragWatcher = remember(pullPx) {
+        DragWatcher(
+            vertical = { currentMode == ReadingMode.VERTICAL },
+            forwardSign = { if (currentMode == ReadingMode.RTL) 1f else -1f },
+            forwardPx = Float.MAX_VALUE,
+            pullPx = pullPx,
+            onForward = {},
+            onPull = { currentOnPastEdge(PageStep(forward = true, source = StepSource.PULL)) },
+        )
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().nestedScroll(dragWatcher)) {
         val twoPage = twoPageLandscape && mode != ReadingMode.VERTICAL && maxWidth > maxHeight
         val spreads = remember(pages.size, pageSizes, twoPage, coverAlone) { buildSpreads(pages.size, pageSizes, twoPage, coverAlone) }
         var currentPage by remember { mutableIntStateOf(initialPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0))) }
         val pagerState = rememberPagerState(initialPage = spreads.indexOfPage(currentPage)) { spreads.size }
 
+        /** Slot a running jump goes to: arriving there is not a page turn. */
+        val jumpSlot = remember { mutableIntStateOf(-1) }
+
         // Spreads are rebuilt when sizes arrive or the orientation changes: stay on the same *page*.
         LaunchedEffect(spreads) {
             val target = spreads.indexOfPage(currentPage)
             if (pagerState.currentPage != target) scrollIgnoringInterruption { pagerState.scrollToPage(target) }
+            var first = true // the slot shown already
             snapshotFlow { pagerState.currentPage }.collect { index ->
                 val spread = spreads.getOrNull(index) ?: return@collect
+                val before = currentPage
                 // The final slot reports its last page so the archive counts as finished (end card, history).
                 currentPage = when {
                     index == spreads.lastIndex -> spread.pages.last()
                     currentPage !in spread.pages -> spread.first
                     else -> currentPage
                 }
+                if (!first && currentPage > before && index != jumpSlot.intValue) currentOnForward()
+                first = false
+                jumpSlot.intValue = -1
                 onPageChanged(currentPage)
                 if (twoPage) {
                     // Know the shape of the pages ahead so a scanned double page is shown alone before it is reached.
@@ -107,15 +135,19 @@ fun PagedReader(
         // (the pager stays stuck between two slots) and lose a key pressed during the restart.
         val currentSpreads by rememberUpdatedState(spreads)
         val currentAnimate by rememberUpdatedState(animatePageTurn)
-        val currentOnPastEdge by rememberUpdatedState(onPastEdge)
         LaunchedEffect(stepEvents) {
+            var turnedAt = Long.MIN_VALUE
             stepEvents.collect { step ->
-                val target = pagerState.currentPage + step
-                when {
-                    target in currentSpreads.indices -> scrollIgnoringInterruption {
+                val target = pagerState.currentPage + if (step.forward) 1 else -1
+                if (target in currentSpreads.indices) {
+                    if (step.forward) currentOnForward()
+                    scrollIgnoringInterruption {
                         if (currentAnimate) pagerState.animateScrollToPage(target) else pagerState.scrollToPage(target)
                     }
-                    else -> currentOnPastEdge(step > 0)
+                    turnedAt = System.nanoTime()
+                } else if (step.at >= turnedAt) {
+                    // Pressed on the last page, not on the way to it: quick presses queue up behind the page turns.
+                    currentOnPastEdge(step)
                 }
             }
         }
@@ -124,6 +156,7 @@ fun PagedReader(
                 if (p in pages.indices) {
                     currentPage = p
                     val target = currentSpreads.indexOfPage(p)
+                    if (target != pagerState.currentPage) jumpSlot.intValue = target
                     // Neighbouring slot (tap / key) slides like a page turn; longer jumps (slider, TOC) are instant.
                     scrollIgnoringInterruption {
                         if (currentAnimate && kotlin.math.abs(target - pagerState.currentPage) == 1) pagerState.animateScrollToPage(target)

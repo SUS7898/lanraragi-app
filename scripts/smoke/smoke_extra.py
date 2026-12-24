@@ -165,22 +165,12 @@ def extremes():
         time.sleep(2)
         key("W", 2.5)
         ensure_chrome(True)
-        for _ in range(5):  # to the horizontal strip
-            n = find("이 작품의 읽기 방향 전환")
-            if not n or "가로 연속" in n["desc"]:
-                break
-            tap_xy(n["x"], n["y"], 2.0)
-        print("   mode:", n["desc"] if n else None)
+        ok(title + " strip picked", set_mode("가로 연속"))
         time.sleep(2)
         print("  ", shot("ext_" + title[:2] + "_strip"))
         key("DPAD_RIGHT", 2.0)
         healthy(title + " strip")
-        ensure_chrome(True)
-        for _ in range(6):  # back to the default for this archive
-            n = find("이 작품의 읽기 방향 전환")
-            if not n or "우→좌 넘김" in n["desc"]:
-                break
-            tap_xy(n["x"], n["y"], 1.5)
+        set_mode("우→좌 넘김")  # back to the default
         key("ESCAPE", 2.0)
         healthy(title + " exit")
 

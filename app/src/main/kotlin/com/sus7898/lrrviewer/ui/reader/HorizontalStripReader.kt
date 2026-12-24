@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
@@ -44,6 +45,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.view.ViewConfigurationCompat
@@ -67,12 +69,16 @@ fun HorizontalStripReader(
     rightToLeft: Boolean,
     gapDp: Int,
     jumpEvents: SharedFlow<Int>,
-    scrollEvents: SharedFlow<Float>,
+    scrollEvents: SharedFlow<PageStep>,
     wheelEvents: SharedFlow<Float>,
     onNeedSize: (Int) -> Unit,
     onPageChanged: (Int) -> Unit,
     onTap: (TapZone) -> Unit,
     onLongPress: (Int) -> Unit,
+    /** A step forward from the very end. */
+    onPastEdge: (PageStep) -> Unit,
+    /** The user scrolled forward (finger, tap, key, wheel), not a jump to a page. */
+    onForward: () -> Unit,
 ) {
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0)))
     var size by remember { mutableStateOf(IntSize.Zero) }
@@ -81,6 +87,20 @@ fun HorizontalStripReader(
     val bounds = remember { mutableStateMapOf<Int, Rect>() }
     val currentOnTap by rememberUpdatedState(onTap)
     val currentOnLongPress by rememberUpdatedState(onLongPress)
+    val currentOnPastEdge by rememberUpdatedState(onPastEdge)
+    val currentOnForward by rememberUpdatedState(onForward)
+    val currentRightToLeft by rememberUpdatedState(rightToLeft)
+    val density = LocalDensity.current
+    val dragWatcher = remember(density) {
+        DragWatcher(
+            vertical = { false },
+            forwardSign = { if (currentRightToLeft) 1f else -1f },
+            forwardPx = with(density) { 24.dp.toPx() },
+            pullPx = with(density) { 48.dp.toPx() },
+            onForward = { currentOnForward() },
+            onPull = { currentOnPastEdge(PageStep(forward = true, source = StepSource.PULL)) },
+        )
+    }
 
     LaunchedEffect(listState) {
         snapshotFlow { if (!listState.canScrollForward && pages.isNotEmpty()) pages.lastIndex else listState.firstVisibleItemIndex }
@@ -91,16 +111,36 @@ fun HorizontalStripReader(
     }
     // Taps and page keys move by most of a screen (scroll deltas follow item order, also with reverseLayout).
     LaunchedEffect(scrollEvents) {
-        scrollEvents.collect { fraction ->
+        var scrolledAt = Long.MIN_VALUE
+        scrollEvents.collect { step ->
             val viewport = listState.layoutInfo.viewportSize.width
-            if (viewport > 0) scrollIgnoringInterruption { listState.animateScrollBy(viewport * fraction) }
+            if (viewport <= 0) return@collect
+            if (step.forward && !listState.canScrollForward) {
+                // Pressed at the end, not on the way to it: quick presses queue up behind the running scroll.
+                if (step.at >= scrolledAt) currentOnPastEdge(step)
+                return@collect
+            }
+            if (step.forward) currentOnForward()
+            scrollIgnoringInterruption { listState.animateScrollBy(viewport * if (step.forward) SCROLL_FRACTION else -SCROLL_FRACTION) }
+            scrolledAt = System.nanoTime()
         }
     }
     // The wheel moves without animation: a touchpad sends many small steps, and animated ones would queue up for seconds.
     val context = LocalContext.current
     val wheelStepPx = remember { ViewConfigurationCompat.getScaledHorizontalScrollFactor(ViewConfiguration.get(context), context) }
     LaunchedEffect(wheelEvents) {
-        wheelEvents.collect { notches -> scrollIgnoringInterruption { listState.scrollBy(notches * wheelStepPx) } }
+        var lastWheelAt = 0L
+        wheelEvents.collect { notches ->
+            val now = System.currentTimeMillis()
+            val sameGesture = now - lastWheelAt <= WHEEL_GESTURE_MS
+            lastWheelAt = now
+            if (notches > 0f && !listState.canScrollForward) {
+                if (!sameGesture) currentOnPastEdge(PageStep(forward = true, source = StepSource.PULL))
+                return@collect
+            }
+            if (notches > 0f) currentOnForward()
+            scrollIgnoringInterruption { listState.scrollBy(notches * wheelStepPx) }
+        }
     }
     LaunchedEffect(listState) {
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.map { it.index } }
@@ -114,6 +154,7 @@ fun HorizontalStripReader(
     Box(
         Modifier
             .fillMaxSize()
+            .nestedScroll(dragWatcher)
             .onSizeChanged { size = it }
             .onGloballyPositioned { origin = it.positionInRoot() }
             .pointerInput(Unit) {

@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.dropUnlessResumed
+import androidx.navigation.NavController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -44,7 +45,8 @@ import kotlinx.serialization.Serializable
 @Serializable object SetupRoute
 @Serializable object HomeRoute
 @Serializable data class ArchiveRoute(val id: String)
-@Serializable data class ReaderRoute(val id: String, val page: Int = -1)
+/** [menus]: the bars are shown at first; not when the reader follows another one. */
+@Serializable data class ReaderRoute(val id: String, val page: Int = -1, val menus: Boolean = true)
 @Serializable object CategoryOrderRoute
 @Serializable data class PagesRoute(val id: String)
 @Serializable object ServerScanRoute
@@ -79,7 +81,7 @@ fun AppRoot(graph: AppGraph, settings: AppSettings) {
                 graph = graph,
                 id = route.id,
                 onBack = dropUnlessResumed { navController.popBackStack() },
-                onOpenReader = { page -> navController.navigate(ReaderRoute(route.id, page)) { launchSingleTop = true } },
+                onOpenReader = { page -> navController.openReader(route.id, page) },
                 onOpenArchive = { other -> navController.navigate(ArchiveRoute(other)) },
                 onOpenPages = { navController.navigate(PagesRoute(route.id)) },
                 onSearchTag = { tag ->
@@ -94,13 +96,16 @@ fun AppRoot(graph: AppGraph, settings: AppSettings) {
                 graph = graph,
                 arcId = route.id,
                 startPage = route.page,
+                startWithMenus = route.menus,
                 onBack = dropUnlessResumed { navController.popBackStack() },
                 onOpenNext = { nextId ->
                     // Not from a reader that is already fading out: popUpTo finds nothing then, and a book opens by itself.
                     if (entry.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-                        navController.navigate(ReaderRoute(nextId)) { popUpTo<ReaderRoute> { inclusive = true } }
+                        navController.navigate(ReaderRoute(nextId, menus = false)) { popUpTo<ReaderRoute> { inclusive = true } }
                     }
                 },
+                // On top of this reader: Back returns to it, on the same page.
+                onOpenDetail = dropUnlessResumed { navController.navigate(ArchiveRoute(route.id)) },
             )
         }
         composable<PagesRoute> { entry ->
@@ -109,7 +114,7 @@ fun AppRoot(graph: AppGraph, settings: AppSettings) {
                 graph = graph,
                 id = route.id,
                 onBack = dropUnlessResumed { navController.popBackStack() },
-                onOpenReader = { page -> navController.navigate(ReaderRoute(route.id, page)) { launchSingleTop = true } },
+                onOpenReader = { page -> navController.openReader(route.id, page) },
             )
         }
         composable<ServerScanRoute> {
@@ -129,6 +134,15 @@ fun AppRoot(graph: AppGraph, settings: AppSettings) {
 
     AutoUpdateCheck(graph)
     UpdateDialogs(graph)
+}
+
+/**
+ * Opens a reader from the details or the page overview. Those may lie on top of a reader (its title was tapped), which goes
+ * away then: two readers of one book would each keep their own page.
+ */
+private fun NavController.openReader(id: String, page: Int) = navigate(ReaderRoute(id, page)) {
+    launchSingleTop = true
+    popUpTo<ReaderRoute> { inclusive = true }
 }
 
 /** Once a day (if enabled) look for a newer GitHub release shortly after start-up. */

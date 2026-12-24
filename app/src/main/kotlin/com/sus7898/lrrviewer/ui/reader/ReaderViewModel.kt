@@ -73,6 +73,8 @@ class ReaderViewModel(
         val sizeFailures: Set<Int> = emptySet(),
         /** Metadata of the archive that follows in the queue, loaded when the last pages come into view. */
         val nextArchive: Archive? = null,
+        /** The next archive is being looked up. */
+        val nextPending: Boolean = false,
         /** Rating of this archive (`rating:N` tag); shown on the last page. */
         val rating: Int? = null,
         val thumbs: ThumbState = ThumbState.Idle,
@@ -81,6 +83,7 @@ class ReaderViewModel(
         val busy: Boolean = false,
     ) {
         val pageCount: Int get() = pages.size
+        val nextLabel: String get() = "다음 작품"
     }
 
     private val _state = MutableStateFlow(UiState())
@@ -95,6 +98,9 @@ class ReaderViewModel(
     private val prefetched = HashSet<Int>()
     private val sizeRequests = HashSet<Int>()
     private var nextLoaded = false
+
+    /** The page last saved everywhere it belongs (this device, and the server when it takes progress). */
+    private var savedPage: Int? = null
     private var localWriteFailed = false
 
     /** The page list has been shown once: later loads (refresh, retry) stay on the current page. */
@@ -224,9 +230,12 @@ class ReaderViewModel(
             clearedNew = true
             runCatching { deps.api.clearNew(arcId) }
         }
-        if (settings.syncProgress && tracksProgress()) {
-            runCatching { deps.api.updateProgress(arcId, index + 1) }
+        val done = when {
+            !settings.syncProgress -> true
+            tracksProgress() -> runCatching { deps.api.updateProgress(arcId, index + 1) }.isSuccess
+            else -> serverTracksProgress != null // null: the server did not say, so this page may still have to be sent
         }
+        if (done) savedPage = index
     }
 
     /** Whether the server stores progress. Asked again while unknown: one failed request must not end the saving for this book. */
@@ -293,15 +302,18 @@ class ReaderViewModel(
         val nextId = nextArchiveIn(queue, arcId) ?: return
         nextLoaded = true
         viewModelScope.launch {
+            _state.update { it.copy(nextPending = true) }
             val next = runCatching { deps.api.metadata(nextId) }.getOrNull() ?: Archive(arcid = nextId)
-            _state.update { it.copy(nextArchive = next) }
+            _state.update { it.copy(nextArchive = next, nextPending = false) }
         }
     }
 
     override fun onCleared() {
         progressJob?.cancel()
         val index = _state.value.currentPage
-        if (_state.value.pages.isNotEmpty()) {
+        // Nothing left to save when the page was saved before. This reader may have been covered for a while (its details, and
+        // from there the same book again), and its page is then the older one.
+        if (_state.value.pages.isNotEmpty() && savedPage != index) {
             deps.appScope.launch { persistProgress(index) }
         }
     }
@@ -336,7 +348,9 @@ class ReaderViewModel(
     }
 
     fun showMessage(text: String) = _state.update { it.copy(message = text) }
-    fun consumeMessage() = _state.update { it.copy(message = null) }
+
+    /** The line [shown] is gone from the screen; a newer one stays. */
+    fun consumeMessage(shown: String) = _state.update { if (it.message == shown) it.copy(message = null) else it }
 
     // ------------------------------------------------------------------ page grid (shared with the overview screen)
 

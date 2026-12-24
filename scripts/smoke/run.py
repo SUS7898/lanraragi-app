@@ -36,7 +36,7 @@ def setup():
 
 SCENARIOS.update({f.__name__: f for f in (setup, search, sheet, lock, race, rii, scan, flaky)})
 ALL = ["race", "all_archives", "keys", "touch", "interrupt", "double_esc", "closing_wheel", "mouse_back", "corrupt", "webtoon_retry", "rii", "modes", "rotate", "recreate",
-       "background", "webtoon", "huge", "overview", "next_archive", "search", "sheet", "extremes", "flaky", "native_exit", "lock"]
+       "background", "webtoon", "huge", "overview", "next_archive", "reader_flow", "search", "sheet", "extremes", "flaky", "native_exit", "lock"]
 
 if __name__ == "__main__":
     names = sys.argv[1:]

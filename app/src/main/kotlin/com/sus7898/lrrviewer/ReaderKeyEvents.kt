@@ -7,6 +7,9 @@ import java.util.concurrent.atomic.AtomicInteger
 /** Reader actions reachable from a hardware keyboard / remote (e.g. Rii i4 mini keyboard), DeX or volume keys. */
 enum class ReaderKey { PREVIOUS, NEXT, FIRST, LAST, TOGGLE_MENU, PAGE_GRID, TOGGLE_CONTINUOUS, PLAY_PAUSE, EXIT }
 
+/** [repeat]: the key is being held down (only [ReaderKey.NEXT] and [ReaderKey.PREVIOUS] repeat). */
+data class ReaderKeyPress(val key: ReaderKey, val repeat: Boolean = false)
+
 /** Scroll in notches. Positive = down for the vertical axis, right for the horizontal one. */
 data class ReaderWheel(val notches: Float, val horizontal: Boolean)
 
@@ -19,7 +22,7 @@ object ReaderKeyEvents {
     @Volatile var active: Boolean = false
     @Volatile var volumeKeys: Boolean = false
 
-    val events = MutableSharedFlow<ReaderKey>(extraBufferCapacity = 8)
+    val events = MutableSharedFlow<ReaderKeyPress>(extraBufferCapacity = 8)
 
     /** Mouse wheel / two-finger scroll. A touchpad sends bursts of small values. */
     val wheelEvents = MutableSharedFlow<ReaderWheel>(extraBufferCapacity = 32)
@@ -64,7 +67,7 @@ object ReaderKeyEvents {
         if (!active) return false
         val key = map(keyCode, shift, volumeKeys, fromMouse) ?: return false
         // Holding an arrow keeps turning pages; one-shot actions fire once per press.
-        if (isDown && (repeat == 0 || key == ReaderKey.NEXT || key == ReaderKey.PREVIOUS)) events.tryEmit(key)
+        if (isDown && (repeat == 0 || key == ReaderKey.NEXT || key == ReaderKey.PREVIOUS)) events.tryEmit(ReaderKeyPress(key, repeat = repeat > 0))
         return true
     }
 

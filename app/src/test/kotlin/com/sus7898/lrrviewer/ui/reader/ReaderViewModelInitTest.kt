@@ -335,6 +335,21 @@ class ReaderViewModelInitTest {
     }
 
     @Test
+    fun `rule 10 - a page saved before is not written again when the reader closes later`() = main.runTest {
+        val progress = history()
+        val vm = open(requested = 0, local = null, server = 0, progress = progress)
+        vm.onPageChanged(1)
+        awaitProgressPut(vm)
+        // Its title was tapped, and from the details the same book was opened and read on in another reader.
+        progress.record(ID, "t", 2, 3)
+        progressPuts.clear()
+        ViewModelStore().apply { put("reader", vm) }.clear()
+        delay(500)
+        assertEquals(2, progress.get(ID)!!.page)
+        assertEquals(emptyList<Int>(), progressPuts.toList())
+    }
+
+    @Test
     fun `two devices - what the other one read further opens here through the sync file alone`() = main.runTest {
         val here = history()
         here.record(ID, "t", 0, 3)

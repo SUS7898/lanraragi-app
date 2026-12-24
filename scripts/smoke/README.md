@@ -43,6 +43,7 @@ python -X utf8 run.py all
 | `corrupt` | 잘린 파일·오류 페이지·빈 파일, 서버 복구 후 다시 시도(§I-11) |
 | `modes` `rotate` `recreate` `background` | 읽기 방향 6종, 회전, Activity 재생성, 프로세스 종료 복원 |
 | `webtoon` `huge` `extremes` | 타일링·줌·자동 스크롤, 큰 페이지 메모리(§I-5), 극단적 비율·16비트 PNG·GIF |
+| `reader_flow` | 첫 넘김에 메뉴 숨김, 제목 → 상세 → 같은 쪽으로 복귀, 웹툰 끝 카드와 ✕ |
 | `overview` `next_archive` `search` `sheet` | 전체 페이지, 다음 작품, 읽은 뒤 검색창, 뷰어 설정 시트 |
 | `native_exit` `lock` | 네이티브 크래시 기록(§I-13), 앱 잠금 |
 | `flaky` | 끊기는 망: 처음 두 요청이 503·연결 끊김이어도 서재·리더가 스스로 이어짐, 계속 실패하면 오류 + 다시 시도, 쓰기는 반복 안 함(§M-1). 다른 호스트로 넘기는 응답·페이지 주소는 그 쪽만 오류(§M-4) |

@@ -53,6 +53,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -94,7 +95,7 @@ fun WebtoonReader(
     store: PageImageStore,
     initialPage: Int,
     jumpEvents: SharedFlow<Int>,
-    scrollEvents: SharedFlow<Float>,
+    scrollEvents: SharedFlow<PageStep>,
     wheelEvents: SharedFlow<Float>,
     onNeedSize: (Int) -> Unit,
     sizeFailures: Set<Int>,
@@ -106,6 +107,10 @@ fun WebtoonReader(
     autoScroll: Boolean = false,
     autoScrollSpeed: Int = 3,
     onAutoScrollEnd: () -> Unit = {},
+    /** A step forward from the very end. */
+    onPastEdge: (PageStep) -> Unit = {},
+    /** The user scrolled forward (finger, tap, key, wheel), not a jump to a page. */
+    onForward: () -> Unit = {},
 ) {
     val items = remember(pages.size, pageSizes) { buildWebtoonItems(pages.size, pageSizes) }
     // Gesture handlers live in pointerInput(Unit) blocks: read the latest rows/callbacks, never the first composition's.
@@ -113,9 +118,29 @@ fun WebtoonReader(
     val currentOnTap by rememberUpdatedState(onTap)
     val currentOnLongPress by rememberUpdatedState(onLongPress)
     val currentOnAutoScrollEnd by rememberUpdatedState(onAutoScrollEnd)
+    val currentOnPastEdge by rememberUpdatedState(onPastEdge)
+    val currentOnForward by rememberUpdatedState(onForward)
+    val currentSizeFailures by rememberUpdatedState(sizeFailures)
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = items.firstIndexOfPage(initialPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0))) ?: 0,
     )
+
+    /** At the end for good: not on a placeholder that is about to grow into the real last page. */
+    fun atEnd(): Boolean {
+        val last = currentItems.lastOrNull()
+        return !listState.canScrollForward && !(last is WebtoonItem.Pending && last.page !in currentSizeFailures)
+    }
+    val dragDensity = LocalDensity.current
+    val dragWatcher = remember(dragDensity) {
+        DragWatcher(
+            vertical = { true },
+            forwardSign = { -1f },
+            forwardPx = with(dragDensity) { 24.dp.toPx() },
+            pullPx = with(dragDensity) { 48.dp.toPx() },
+            onForward = { currentOnForward() },
+            onPull = { if (atEnd()) currentOnPastEdge(PageStep(forward = true, source = StepSource.PULL)) },
+        )
+    }
 
     LaunchedEffect(listState, items) {
         // At the very bottom a short last page is never the first visible row: report the last page then.
@@ -125,7 +150,6 @@ fun WebtoonReader(
     // A page of unknown size is a short placeholder row. Jumping onto it near the end clamps the scroll, and when the
     // row grows to its real height the list stays put: End on a new book stopped at the top of the last page.
     // So read the sizes of the target and the next two pages first (briefly; a broken page does not hold the jump).
-    val currentSizeFailures by rememberUpdatedState(sizeFailures)
     LaunchedEffect(jumpEvents) {
         jumpEvents.collect { p ->
             val wanted = p..minOf(p + 2, currentItems.lastOrNull()?.page ?: p)
@@ -140,16 +164,36 @@ fun WebtoonReader(
     }
     // Taps on the top/bottom zones and page keys scroll by a fraction of the viewport, not by whole (tall) items.
     LaunchedEffect(scrollEvents) {
-        scrollEvents.collect { fraction ->
+        var scrolledAt = Long.MIN_VALUE
+        scrollEvents.collect { step ->
             val viewport = listState.layoutInfo.viewportSize.height
-            if (viewport > 0) scrollIgnoringInterruption { listState.animateScrollBy(viewport * fraction) }
+            if (viewport <= 0) return@collect
+            if (step.forward && !listState.canScrollForward) {
+                // Pressed at the end, not on the way to it: quick presses queue up behind the running scroll.
+                if (step.at >= scrolledAt && atEnd()) currentOnPastEdge(step)
+                return@collect
+            }
+            if (step.forward) currentOnForward()
+            scrollIgnoringInterruption { listState.animateScrollBy(viewport * if (step.forward) SCROLL_FRACTION else -SCROLL_FRACTION) }
+            scrolledAt = System.nanoTime()
         }
     }
     // The wheel moves without animation: a touchpad sends many small steps, and the platform's step size feels native.
     val context = LocalContext.current
     val wheelStepPx = remember { ViewConfigurationCompat.getScaledVerticalScrollFactor(ViewConfiguration.get(context), context) }
     LaunchedEffect(wheelEvents) {
-        wheelEvents.collect { notches -> scrollIgnoringInterruption { listState.scrollBy(notches * wheelStepPx) } }
+        var lastWheelAt = 0L
+        wheelEvents.collect { notches ->
+            val now = System.currentTimeMillis()
+            val sameGesture = now - lastWheelAt <= WHEEL_GESTURE_MS
+            lastWheelAt = now
+            if (notches > 0f && !listState.canScrollForward) {
+                if (!sameGesture && atEnd()) currentOnPastEdge(PageStep(forward = true, source = StepSource.PULL))
+                return@collect
+            }
+            if (notches > 0f) currentOnForward()
+            scrollIgnoringInterruption { listState.scrollBy(notches * wheelStepPx) }
+        }
     }
     // Read sizes for the rows on screen and the next two, so tall pages are tiled before they are reached.
     LaunchedEffect(listState, items) {
@@ -164,7 +208,7 @@ fun WebtoonReader(
             }
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize().nestedScroll(dragWatcher)) {
         val viewportWidthPx = constraints.maxWidth
         val density = LocalDensity.current
 

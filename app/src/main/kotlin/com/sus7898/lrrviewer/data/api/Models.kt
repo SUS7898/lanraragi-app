@@ -43,6 +43,9 @@ data class Archive(
 ) {
     val isTankoubon: Boolean get() = arcid.startsWith("TANK_")
 
+    /** Never blank: the title, else the file name, else the id. */
+    val displayTitle: String get() = title.ifBlank { filename.ifBlank { arcid } }
+
     val tagList: List<Tag>
         get() = parseTags(tags)
 

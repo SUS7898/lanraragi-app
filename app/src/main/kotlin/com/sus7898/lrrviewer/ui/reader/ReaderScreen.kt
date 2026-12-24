@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.ViewDay
 import androidx.compose.material.icons.filled.ViewCarousel
@@ -72,16 +73,24 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-/** Fraction of the viewport a tap / key scrolls in webtoon mode. */
-private const val WEBTOON_SCROLL_FRACTION = 0.9f
-
 /** A page at least this many times taller than wide is treated as a webtoon strip (mode suggestion). */
 private const val WEBTOON_SUGGEST_RATIO = 2.5f
 
-/** Reader host: system UI, hardware keys, chrome (top/bottom bars), sheets. Page rendering lives in PagedReader / WebtoonReader. */
+/**
+ * Reader host: system UI, hardware keys, chrome (top/bottom bars), sheets. Page rendering lives in PagedReader / WebtoonReader.
+ * [startWithMenus] = false when the reader follows another one ("다음 작품"): reading goes on without the bars.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ReaderScreen(graph: AppGraph, arcId: String, startPage: Int, onBack: () -> Unit, onOpenNext: (String) -> Unit) {
+fun ReaderScreen(
+    graph: AppGraph,
+    arcId: String,
+    startPage: Int,
+    startWithMenus: Boolean,
+    onBack: () -> Unit,
+    onOpenNext: (String) -> Unit,
+    onOpenDetail: () -> Unit,
+) {
     val vm: ReaderViewModel = viewModel(key = "reader_$arcId") {
         ReaderViewModel(graph.readerDeps, arcId, startPage, graph.readerQueue.value, createSavedStateHandle())
     }
@@ -95,7 +104,12 @@ fun ReaderScreen(graph: AppGraph, arcId: String, startPage: Int, onBack: () -> U
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
 
-    var chromeVisible by rememberSaveable { mutableStateOf(true) }
+    var chromeVisible by rememberSaveable { mutableStateOf(startWithMenus) }
+    /** The first page turn hides the menus once; after that they are shown and hidden by the user only. */
+    var menusLeft by rememberSaveable { mutableStateOf(false) }
+    /** The user tried to go on from the last page ([endAction]); until another page is shown. */
+    var endRequested by remember { mutableStateOf(false) }
+    var endDismissed by rememberSaveable { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showToc by remember { mutableStateOf(false) }
     var orientationLocked by rememberSaveable { mutableStateOf(false) }
@@ -107,10 +121,10 @@ fun ReaderScreen(graph: AppGraph, arcId: String, startPage: Int, onBack: () -> U
     var autoScrolling by rememberSaveable { mutableStateOf(false) }
     /** Page index to show (paged modes) or scroll to (webtoon). */
     val jumpEvents = remember { MutableSharedFlow<Int>(extraBufferCapacity = 8) }
-    /** Webtoon only: scroll by this fraction of the viewport height (negative = up). */
-    val scrollEvents = remember { MutableSharedFlow<Float>(extraBufferCapacity = 8) }
-    /** Paged modes: move one pager slot (±1). With two-page spreads a slot holds two pages, so "page + 1" is not enough. */
-    val stepEvents = remember { MutableSharedFlow<Int>(extraBufferCapacity = 8) }
+    /** Continuous modes: scroll by most of a screen. */
+    val scrollEvents = remember { MutableSharedFlow<PageStep>(extraBufferCapacity = 8) }
+    /** Paged modes: move one pager slot. With two-page spreads a slot holds two pages, so "page + 1" is not enough. */
+    val stepEvents = remember { MutableSharedFlow<PageStep>(extraBufferCapacity = 8) }
     /** Continuous modes: mouse wheel in notches, positive = forward. */
     val wheelScroll = remember { MutableSharedFlow<Float>(extraBufferCapacity = 32) }
 
@@ -183,25 +197,57 @@ fun ReaderScreen(graph: AppGraph, arcId: String, startPage: Int, onBack: () -> U
     }
 
     LaunchedEffect(state.message) {
-        state.message?.let { snackbar.showSnackbar(it); vm.consumeMessage() }
+        val text = state.message ?: return@LaunchedEffect
+        // In finally: opening the details mid-snackbar must not show the same line again on return (TROUBLESHOOTING K-6).
+        try {
+            snackbar.showSnackbar(text)
+        } finally {
+            vm.consumeMessage(text)
+        }
     }
+
+    val atEnd = state.pageCount > 0 && state.currentPage >= state.pageCount - 1
+    LaunchedEffect(atEnd) { if (!atEnd) endRequested = false }
 
     // --- navigation ----------------------------------------------------------------------
-    /** Next/previous for taps and keys: a page in paged modes, most of a screen in webtoon mode; past the last page → next archive. */
-    fun navigate(forward: Boolean) {
+    /** Next/previous for taps, keys and the wheel: a page in paged modes, most of a screen in the continuous ones. */
+    fun navigate(forward: Boolean, source: StepSource = StepSource.PRESS) {
         val s = vm.state.value
         val mode = s.readingModeOverride ?: graph.settingsState.value.readingMode
-        if (mode.isContinuous) {
-            scrollEvents.tryEmit(if (forward) WEBTOON_SCROLL_FRACTION else -WEBTOON_SCROLL_FRACTION)
-            return
-        }
-        stepEvents.tryEmit(if (forward) 1 else -1)
+        val step = PageStep(forward, source)
+        if (mode.isContinuous) scrollEvents.tryEmit(step) else stepEvents.tryEmit(step)
     }
 
-    /** Paged reader reports a step past the last / before the first slot. */
-    fun onPastEdge(forward: Boolean) {
-        val next = vm.state.value.nextArchive
-        if (forward && next != null) onOpenNext(next.arcid) else chromeVisible = true
+    /** The readers report a turn or scroll forward by the user: the menus make way for the page, once per opened book. */
+    fun onForward() {
+        if (menusLeft) return
+        menusLeft = true
+        chromeVisible = false
+    }
+
+    /** A step past the last page (or before the first one, in the paged modes). */
+    fun onPastEdge(step: PageStep) {
+        if (!step.forward) {
+            if (step.source != StepSource.REPEAT) chromeVisible = true
+            return
+        }
+        val s = vm.state.value
+        val next = s.nextArchive
+        val hint = if (next != null) "한 번 더 넘기면 ${s.nextLabel}: ${next.displayTitle}" else "마지막 페이지입니다."
+        when (endAction(step.source, endRequested, endDismissed, hasNext = next != null, nextPending = s.nextPending)) {
+            EndAction.NOTHING -> Unit
+            EndAction.SHOW_CARD -> {
+                endRequested = true
+                if (chromeVisible) vm.showMessage(hint) // the card is there already, with the menus
+            }
+            EndAction.HINT -> {
+                endRequested = true
+                vm.showMessage(hint)
+            }
+            EndAction.WAIT -> vm.showMessage("다음 작품을 찾는 중입니다…")
+            EndAction.OPEN_NEXT -> if (next != null) onOpenNext(next.arcid)
+            EndAction.SHOW_MENU -> chromeVisible = true
+        }
     }
 
     /** False during the fade-out of a closed reader: its collectors still run, but a key or the wheel must not turn its pages. */
@@ -209,13 +255,14 @@ fun ReaderScreen(graph: AppGraph, arcId: String, startPage: Int, onBack: () -> U
     fun takesInput() = sessionId == ReaderKeyEvents.currentSession && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
 
     LaunchedEffect(Unit) {
-        ReaderKeyEvents.events.collect { key ->
+        ReaderKeyEvents.events.collect { (key, repeat) ->
             if (!takesInput()) return@collect
             val s = vm.state.value
             val mode = s.readingModeOverride ?: graph.settingsState.value.readingMode
+            val source = if (repeat) StepSource.REPEAT else StepSource.PRESS
             when (key) {
-                ReaderKey.NEXT -> navigate(forward = true)
-                ReaderKey.PREVIOUS -> navigate(forward = false)
+                ReaderKey.NEXT -> navigate(forward = true, source)
+                ReaderKey.PREVIOUS -> navigate(forward = false, source)
                 ReaderKey.FIRST -> if (s.pageCount > 0) jumpEvents.tryEmit(0)
                 ReaderKey.LAST -> if (s.pageCount > 0) jumpEvents.tryEmit(s.pageCount - 1)
                 ReaderKey.TOGGLE_MENU -> chromeVisible = !chromeVisible
@@ -244,7 +291,7 @@ fun ReaderScreen(graph: AppGraph, arcId: String, startPage: Int, onBack: () -> U
                 else -> {
                     val now = System.currentTimeMillis()
                     // A touchpad sends a burst of small deltas: one page per gesture.
-                    if (now - lastWheelAt > 280) navigate(forward = forward > 0)
+                    if (now - lastWheelAt > WHEEL_GESTURE_MS) navigate(forward = forward > 0, StepSource.PULL)
                     lastWheelAt = now
                 }
             }
@@ -310,6 +357,8 @@ fun ReaderScreen(graph: AppGraph, arcId: String, startPage: Int, onBack: () -> U
                     onPageChanged = vm::onPageChanged,
                     onTap = ::onZoneTap,
                     onLongPress = { pageMenu = it },
+                    onPastEdge = ::onPastEdge,
+                    onForward = ::onForward,
                 )
                 readingMode == ReadingMode.WEBTOON -> WebtoonReader(
                     pages = state.pages,
@@ -329,6 +378,8 @@ fun ReaderScreen(graph: AppGraph, arcId: String, startPage: Int, onBack: () -> U
                     autoScroll = autoScrolling && !chromeVisible,
                     autoScrollSpeed = settings.autoScrollSpeed,
                     onAutoScrollEnd = { autoScrolling = false; chromeVisible = true },
+                    onPastEdge = ::onPastEdge,
+                    onForward = ::onForward,
                 )
                 else -> PagedReader(
                     pages = state.pages,
@@ -345,6 +396,7 @@ fun ReaderScreen(graph: AppGraph, arcId: String, startPage: Int, onBack: () -> U
                     animatePageTurn = settings.animatePageTurn,
                     stepEvents = stepEvents,
                     onPastEdge = ::onPastEdge,
+                    onForward = ::onForward,
                     onLongPress = { pageMenu = it },
                 )
             }
@@ -363,10 +415,11 @@ fun ReaderScreen(graph: AppGraph, arcId: String, startPage: Int, onBack: () -> U
             )
         }
 
-        // Last page: rate the archive and/or continue with the next one of the list it was opened from (P1-4).
+        // Last page: rate the archive and/or continue with the next one (P1-4). Not over the page by itself: with the menus,
+        // or once the user tries to go on.
         val next = state.nextArchive
         AnimatedVisibility(
-            visible = state.pageCount > 0 && state.currentPage >= state.pageCount - 1,
+            visible = atEnd && !endDismissed && (chromeVisible || endRequested),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = if (chromeVisible) 132.dp else 40.dp)
@@ -375,8 +428,8 @@ fun ReaderScreen(graph: AppGraph, arcId: String, startPage: Int, onBack: () -> U
             exit = fadeOut() + slideOutVertically { it / 2 },
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                EndRatingCard(rating = state.rating, enabled = vm.canEdit && !state.busy, onRate = vm::setRating)
-                if (next != null) NextArchiveCard(next, graph.api.thumbnailUrl(next.arcid)) { onOpenNext(next.arcid) }
+                EndRatingCard(rating = state.rating, enabled = vm.canEdit && !state.busy, onRate = vm::setRating, onDismiss = { endDismissed = true })
+                if (next != null) NextArchiveCard(next, state.nextLabel, graph.api.thumbnailUrl(next.arcid)) { onOpenNext(next.arcid) }
             }
         }
 
@@ -389,7 +442,16 @@ fun ReaderScreen(graph: AppGraph, arcId: String, startPage: Int, onBack: () -> U
             TopAppBar(
                 title = {
                     Column {
-                        Text(state.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            state.title,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = state.title.isNotEmpty(), onClickLabel = "상세 보기", onClick = onOpenDetail)
+                                .padding(vertical = 4.dp),
+                        )
                         if (state.pageCount > 0) {
                             Text(
                                 "${state.currentPage + 1} / ${state.pageCount}" +
@@ -442,11 +504,10 @@ fun ReaderScreen(graph: AppGraph, arcId: String, startPage: Int, onBack: () -> U
                     autoScrolling = !autoScrolling
                     if (autoScrolling) chromeVisible = false
                 },
-                onCycleMode = {
-                    // Quick toggle applies to this archive only; the settings sheet changes the global default.
-                    val modes = ReadingMode.entries
-                    vm.setReadingModeOverride(modes[(modes.indexOf(readingMode) + 1) % modes.size])
-                },
+                // This archive only; the settings sheet changes the global default.
+                modeOverride = state.readingModeOverride,
+                defaultMode = settings.readingMode,
+                onPickMode = vm::setReadingModeOverride,
             )
         }
 
@@ -517,9 +578,9 @@ fun ReaderScreen(graph: AppGraph, arcId: String, startPage: Int, onBack: () -> U
     }
 }
 
-/** "다음 작품" card shown on the last page; tapping it replaces this reader with the next archive. */
+/** The next archive on the last page ([label] = "다음 권" / "다음 작품"); tapping it replaces this reader. */
 @Composable
-private fun NextArchiveCard(next: Archive, thumbnailUrl: String, onOpen: () -> Unit) {
+private fun NextArchiveCard(next: Archive, label: String, thumbnailUrl: String, onOpen: () -> Unit) {
     Card(onClick = onOpen) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             AsyncImage(
@@ -529,8 +590,8 @@ private fun NextArchiveCard(next: Archive, thumbnailUrl: String, onOpen: () -> U
                 modifier = Modifier.size(width = 44.dp, height = 62.dp).clip(MaterialTheme.shapes.small),
             )
             Column(Modifier.weight(1f)) {
-                Text("다음 작품", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(next.title.ifBlank { next.filename.ifBlank { next.arcid } }, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(next.displayTitle, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
                 if (next.pagecount > 0) Text("${next.pagecount}p", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Button(onClick = onOpen) { Text("읽기") }
@@ -557,7 +618,10 @@ private fun ReaderBottomBar(
     onSettings: () -> Unit,
     onToc: () -> Unit,
     onGrid: () -> Unit,
-    onCycleMode: () -> Unit,
+    modeOverride: ReadingMode?,
+    defaultMode: ReadingMode,
+    /** null = follow the default. */
+    onPickMode: (ReadingMode?) -> Unit,
     showAutoScroll: Boolean = false,
     onToggleContinuous: () -> Unit = {},
     autoScrolling: Boolean = false,
@@ -587,7 +651,20 @@ private fun ReaderBottomBar(
                 Text("$pageCount", modifier = Modifier.widthIn(min = 36.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                IconButton(onClick = onCycleMode) { Icon(Icons.Filled.SwapHoriz, contentDescription = "이 작품의 읽기 방향 전환: ${mode.label}") }
+                Box {
+                    var modeMenu by remember { mutableStateOf(false) }
+                    IconButton(onClick = { modeMenu = true }) { Icon(Icons.Filled.SwapHoriz, contentDescription = "이 작품의 읽기 방향 전환: ${mode.label}") }
+                    DropdownMenu(expanded = modeMenu, onDismissRequest = { modeMenu = false }) {
+                        val choices = listOf<ReadingMode?>(null) + ReadingMode.entries
+                        choices.forEach { choice ->
+                            val text = choice?.label ?: "기본값 따름 (${defaultMode.label})"
+                            DropdownMenuItem(
+                                text = { Text(if (choice == modeOverride) "✓ $text" else text) },
+                                onClick = { modeMenu = false; onPickMode(choice) },
+                            )
+                        }
+                    }
+                }
                 if (showAutoScroll) {
                     IconButton(onClick = onToggleAutoScroll) {
                         Icon(if (autoScrolling) Icons.Filled.Pause else Icons.Filled.PlayArrow, contentDescription = if (autoScrolling) "자동 스크롤 끄기" else "자동 스크롤")
@@ -607,12 +684,15 @@ private fun ReaderBottomBar(
     }
 }
 
-/** Last-page rating card (stars write the server tag `rating:N`). */
+/** Last-page rating card (stars write the server tag `rating:N`); ✕ closes the whole end card for this reader. */
 @Composable
-private fun EndRatingCard(rating: Int?, enabled: Boolean, onRate: (Int?) -> Unit) {
+private fun EndRatingCard(rating: Int?, enabled: Boolean, onRate: (Int?) -> Unit, onDismiss: () -> Unit) {
     Card {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("다 읽었어요 · 평점", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+        Column(Modifier.padding(start = 12.dp, end = 4.dp, bottom = 4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("다 읽었어요 · 평점", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, contentDescription = "끝 카드 닫기") }
+            }
             RatingStars(rating = rating, enabled = enabled, onRate = onRate, size = 40.dp)
         }
     }
