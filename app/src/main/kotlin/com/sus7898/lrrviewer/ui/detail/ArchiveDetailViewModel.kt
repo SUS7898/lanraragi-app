@@ -6,10 +6,12 @@ import com.sus7898.lrrviewer.data.AppSettings
 import com.sus7898.lrrviewer.data.FavoritesRepository
 import com.sus7898.lrrviewer.data.PageInfoRepository
 import com.sus7898.lrrviewer.data.ReadingProgressRepository
+import com.sus7898.lrrviewer.data.WriteAccess
 import com.sus7898.lrrviewer.data.api.Archive
 import com.sus7898.lrrviewer.data.api.LrrApi
 import com.sus7898.lrrviewer.data.api.TankoubonFull
 import com.sus7898.lrrviewer.data.api.userMessage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,8 +23,11 @@ class ArchiveDetailViewModel(
     private val progress: ReadingProgressRepository,
     private val favorites: FavoritesRepository,
     private val pageInfo: PageInfoRepository,
-    private val settings: StateFlow<AppSettings>,
+    settings: StateFlow<AppSettings>,
     val id: String,
+    private val access: WriteAccess = WriteAccess(settings),
+    /** This screen is gone: the card of [id] may be out of date. */
+    private val onClosed: (String) -> Unit = {},
 ) : ViewModel() {
 
     data class UiState(
@@ -38,11 +43,11 @@ class ArchiveDetailViewModel(
         val favorite: Boolean = false,
         /** Server supports bookmarks (false on servers without `/api/categories/bookmark_link`). */
         val favoritesSupported: Boolean = true,
-        /** Rating and favourite writes need the API key. */
+        /** The server takes changes from this app ([WriteAccess]). */
         val canEdit: Boolean = false,
     )
 
-    private val _state = MutableStateFlow(UiState(canEdit = settings.value.apiKey.isNotBlank()))
+    private val _state = MutableStateFlow(UiState(canEdit = access.allowed))
     val state = _state.asStateFlow()
 
     /** Resumes of the screen so far. The screen forgets its own state while the reader is on top; this survives. */
@@ -54,7 +59,7 @@ class ArchiveDetailViewModel(
             favorites.state.collect { f -> _state.update { it.copy(favorite = id in f.ids, favoritesSupported = f.supported) } }
         }
         viewModelScope.launch {
-            settings.collect { s -> _state.update { it.copy(canEdit = s.apiKey.isNotBlank()) } }
+            access.changes.collect { can -> _state.update { it.copy(canEdit = can) } }
         }
     }
 
@@ -70,6 +75,8 @@ class ArchiveDetailViewModel(
                     val local = progress.get(id)
                     _state.update { it.copy(loading = false, archive = archive, localPage = local?.page) }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _state.update { it.copy(loading = false, error = e.userMessage()) }
             }
@@ -101,15 +108,33 @@ class ArchiveDetailViewModel(
         return candidate
     }
 
-    fun toggleNew() {
-        val a = _state.value.archive ?: return
+    /**
+     * 🔑 Runs a change on the server. The screen keeps its scroll position: [block] puts the new value into the state itself
+     * instead of loading everything again.
+     */
+    private fun edit(failure: String, block: suspend () -> Unit) {
+        if (!access.allowed) {
+            _state.update { it.copy(message = WriteAccess.NEEDS_KEY) }
+            return
+        }
         viewModelScope.launch {
             _state.update { it.copy(busy = true) }
-            runCatching { if (a.isnew) api.clearNew(id) else api.setNew(id) }
-                .onFailure { e -> _state.update { it.copy(message = e.userMessage()) } }
-            _state.update { it.copy(busy = false) }
-            load()
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(message = "$failure: ${e.userMessage()}") }
+            } finally {
+                _state.update { it.copy(busy = false) }
+            }
         }
+    }
+
+    fun toggleNew() = edit("신규 표시 변경 실패") {
+        val new = !(_state.value.archive ?: return@edit).isnew
+        if (new) api.setNew(id) else api.clearNew(id)
+        _state.update { it.copy(archive = it.archive?.copy(isnew = new)) }
     }
 
     fun forceReextract() {
@@ -126,38 +151,17 @@ class ArchiveDetailViewModel(
         }
     }
 
-    /** 🔑 Adds/removes this archive in the server's bookmark category. */
-    fun toggleFavorite() {
-        if (!favorites.canWrite) {
-            _state.update { it.copy(message = NEEDS_KEY) }
-            return
-        }
-        viewModelScope.launch {
-            _state.update { it.copy(busy = true) }
-            runCatching { favorites.toggle(id) }
-                .onFailure { e -> _state.update { it.copy(message = "즐겨찾기 변경 실패: ${e.userMessage()}") } }
-            _state.update { it.copy(busy = false) }
-        }
-    }
+    /** 🔑 Adds/removes this archive in the server's bookmark category; [favorites] updates the heart. */
+    fun toggleFavorite() = edit("즐겨찾기 변경 실패") { favorites.toggle(id) }
 
     /** 🔑 Stores [rating] (1..5, or null to clear) as a `rating:N` tag; title and summary are re-sent unchanged. */
-    fun setRating(rating: Int?) {
-        val a = _state.value.archive ?: return
-        if (!_state.value.canEdit) {
-            _state.update { it.copy(message = NEEDS_KEY) }
-            return
-        }
-        viewModelScope.launch {
-            _state.update { it.copy(busy = true) }
-            runCatching { api.setRating(id, rating) }.onFailure { e -> _state.update { it.copy(message = "평점 저장 실패: ${e.userMessage()}") } }
-            _state.update { it.copy(busy = false) }
-            if (a.rating != rating) load()
-        }
+    fun setRating(rating: Int?) = edit("평점 저장 실패") {
+        api.setRating(id, rating)
+        _state.update { s -> s.copy(archive = s.archive?.let { a -> a.copy(tags = Archive.tagsWithRating(a.tags, rating)) }) }
     }
 
-    fun consumeMessage() = _state.update { it.copy(message = null) }
+    /** The line [shown] is gone from the screen; a newer one stays. */
+    fun consumeMessage(shown: String) = _state.update { if (it.message == shown) it.copy(message = null) else it }
 
-    private companion object {
-        const val NEEDS_KEY = "평점과 즐겨찾기는 서버에 저장되므로 설정에서 API 키를 입력해야 합니다."
-    }
+    override fun onCleared() = onClosed(id)
 }

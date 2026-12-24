@@ -14,6 +14,7 @@ import com.sus7898.lrrviewer.data.continuousToggle
 import com.sus7898.lrrviewer.data.isContinuous
 import com.sus7898.lrrviewer.data.prefetchCount
 import com.sus7898.lrrviewer.data.ReadingProgressRepository
+import com.sus7898.lrrviewer.data.WriteAccess
 import com.sus7898.lrrviewer.data.api.Archive
 import com.sus7898.lrrviewer.data.api.FilesResponse
 import com.sus7898.lrrviewer.data.api.LrrApi
@@ -57,6 +58,9 @@ class ReaderViewModel(
         val appScope: CoroutineScope,
         val network: NetworkMeter = NetworkMeter { false },
         val nextArchive: NextArchiveResolver = NextArchiveResolver(api),
+        val access: WriteAccess = WriteAccess(settings),
+        /** The reader of this archive is gone and its last page has been saved. */
+        val onClosed: (String) -> Unit = {},
     )
 
     data class UiState(
@@ -245,9 +249,11 @@ class ReaderViewModel(
     /** Whether the server stores progress. Asked again while unknown: one failed request must not end the saving for this book. */
     private suspend fun tracksProgress(): Boolean {
         serverTracksProgress?.let { return it }
-        val answer = runCatching { deps.api.info().server_tracks_progress }.getOrNull()
-        if (answer != null) serverTracksProgress = answer
-        return answer == true
+        val server = deps.settings.value.serverUrl
+        val info = runCatching { deps.api.info() }.getOrNull() ?: return false
+        deps.access.onServerInfo(server, info)
+        serverTracksProgress = info.server_tracks_progress
+        return info.server_tracks_progress
     }
 
     /** A full disk or a damaged database must not close the book: an uncaught SQLiteException here would end the process. */
@@ -314,20 +320,29 @@ class ReaderViewModel(
     override fun onCleared() {
         progressJob?.cancel()
         val index = _state.value.currentPage
+        if (_state.value.pages.isEmpty()) return
         // Nothing left to save when the page was saved before. This reader may have been covered for a while (its details, and
         // from there the same book again), and its page is then the older one.
-        if (_state.value.pages.isNotEmpty() && savedPage != index) {
-            deps.appScope.launch { persistProgress(index) }
+        if (savedPage == index) {
+            deps.onClosed(arcId)
+            return
+        }
+        deps.appScope.launch {
+            try {
+                persistProgress(index)
+            } finally {
+                deps.onClosed(arcId)
+            }
         }
     }
 
     // ------------------------------------------------------------------ rating / page actions (🔑 where noted)
 
-    val canEdit: Boolean get() = deps.settings.value.apiKey.isNotBlank()
+    val canEdit: Boolean get() = deps.access.allowed
 
     /** 🔑 Rates this archive from the reader (stored as the server tag `rating:N`). */
     fun setRating(rating: Int?) {
-        if (!canEdit) { _state.update { it.copy(message = "설정에서 API 키를 입력해야 평점을 저장할 수 있습니다.") }; return }
+        if (!canEdit) { _state.update { it.copy(message = WriteAccess.NEEDS_KEY) }; return }
         val before = _state.value.rating
         _state.update { it.copy(rating = rating, busy = true) }
         viewModelScope.launch {
@@ -339,7 +354,7 @@ class ReaderViewModel(
 
     /** 🔑 Makes page [index] (0-based) the archive cover and drops the stale cached thumbnail. */
     fun setAsThumbnail(index: Int) {
-        if (!canEdit) { _state.update { it.copy(message = "설정에서 API 키를 입력해야 썸네일을 바꿀 수 있습니다.") }; return }
+        if (!canEdit) { _state.update { it.copy(message = WriteAccess.NEEDS_KEY) }; return }
         viewModelScope.launch {
             runCatching { deps.api.setThumbnail(arcId, index + 1) }
                 .onSuccess {

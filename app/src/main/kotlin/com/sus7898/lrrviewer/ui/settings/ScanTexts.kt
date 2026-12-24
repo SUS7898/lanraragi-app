@@ -1,10 +1,10 @@
 package com.sus7898.lrrviewer.ui.settings
 
 import com.sus7898.lrrviewer.data.AppSettings
-import com.sus7898.lrrviewer.data.ServerScanController
 import com.sus7898.lrrviewer.data.ServerScanController.Scan
 import com.sus7898.lrrviewer.data.ServerScanController.ScanKind
 import com.sus7898.lrrviewer.data.ServerScanController.ScanResult
+import com.sus7898.lrrviewer.data.WriteAccess
 import com.sus7898.lrrviewer.data.api.ServerInfo
 
 // Wording of the server scan, shared by the scan screen and the library (chip dialog, banner, snackbar).
@@ -24,7 +24,7 @@ fun scanConfirmText(recentlyEnded: Boolean): String =
 
 /** Why the server cannot be asked to write anything, or null when it can. */
 fun writeBlockedText(settings: AppSettings, info: ServerInfo?): String? = when {
-    ServerScanController.canWrite(settings, info) -> null
+    WriteAccess.canWrite(settings, info) -> null
     info != null -> "이 서버는 비밀번호로 보호되어 있어 스캔·정리를 요청하려면 API 키가 필요합니다. 설정 → 서버에서 API 키를 입력하세요."
     else -> "서버 정보를 읽지 못했습니다. 비밀번호가 있는 서버라면 API 키가 필요합니다. 설정 → 서버에서 API 키를 입력하세요."
 }

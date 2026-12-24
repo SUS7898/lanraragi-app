@@ -13,6 +13,7 @@ import coil3.request.crossfade
 import com.sus7898.lrrviewer.data.AndroidNetworkMeter
 import com.sus7898.lrrviewer.data.AppSettings
 import com.sus7898.lrrviewer.data.CategoryOrderRepository
+import com.sus7898.lrrviewer.data.ChangedArchives
 import com.sus7898.lrrviewer.data.FavoritesRepository
 import com.sus7898.lrrviewer.data.NetworkMeter
 import com.sus7898.lrrviewer.data.NetworkStatus
@@ -27,6 +28,7 @@ import com.sus7898.lrrviewer.data.SecureStore
 import com.sus7898.lrrviewer.data.ServerScanController
 import com.sus7898.lrrviewer.data.SettingsRepository
 import com.sus7898.lrrviewer.data.SingleFlightInterceptor
+import com.sus7898.lrrviewer.data.WriteAccess
 import com.sus7898.lrrviewer.data.api.LrrApi
 import com.sus7898.lrrviewer.data.api.LrrAuthInterceptor
 import com.sus7898.lrrviewer.data.api.ServerGuardInterceptor
@@ -92,8 +94,14 @@ class AppGraph(private val app: Application) {
      */
     val recentHistory: StateFlow<List<ReadingProgress>?> = progress.recent.stateIn(scope, SharingStarted.Eagerly, null)
 
+    /** May the app change something on the server? The same answer for every screen. */
+    val writeAccess = WriteAccess(settingsState)
+
     /** Server-side bookmarks ("좋아요"); shared by the library and the detail screen so hearts stay in sync. */
-    val favorites = FavoritesRepository(api, settingsState)
+    val favorites = FavoritesRepository(api, settingsState, writeAccess)
+
+    /** Books just closed, whose cards the library reads again one by one. */
+    val changedArchives = ChangedArchives()
 
     @OptIn(ExperimentalCoilApi::class) // ConnectivityChecker
     val imageLoader: ImageLoader = ImageLoader.Builder(app)
@@ -134,6 +142,8 @@ class AppGraph(private val app: Application) {
         settings = settingsState,
         appScope = scope,
         network = networkMeter,
+        access = writeAccess,
+        onClosed = changedArchives::add,
     )
 
     /** Archive ids of the list the reader was opened from (library results, tankoubon, history): "next archive" source. */
@@ -143,7 +153,7 @@ class AppGraph(private val app: Application) {
     val appLock = AppLock(settingsState, SystemClock::elapsedRealtime)
 
     /** Server rescan / tagging / thumbnails; kept here so progress survives leaving the screen. */
-    val serverScan = ServerScanController(api, settingsState, scope)
+    val serverScan = ServerScanController(api, settingsState, scope, access = writeAccess)
 
     /** A library change (tag search, ...) requested from another screen; the library consumes and clears it. */
     val pendingLibraryRequest = MutableStateFlow<LibraryRequest?>(null)

@@ -17,7 +17,8 @@ import kotlinx.coroutines.sync.withLock
  */
 class FavoritesRepository(
     private val api: LrrApi,
-    private val settings: StateFlow<AppSettings>,
+    settings: StateFlow<AppSettings>,
+    private val access: WriteAccess = WriteAccess(settings),
 ) {
     data class State(
         /** Linked category id; null when the server has no bookmark link yet (one is created on first toggle). */
@@ -32,7 +33,7 @@ class FavoritesRepository(
     val state: StateFlow<State> = _state.asStateFlow()
     private val mutex = Mutex()
 
-    val canWrite: Boolean get() = settings.value.apiKey.isNotBlank() && _state.value.supported
+    val canWrite: Boolean get() = access.allowed && _state.value.supported
 
     fun reset() { _state.value = State() }
 

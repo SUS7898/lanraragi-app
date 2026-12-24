@@ -350,6 +350,22 @@ class ReaderViewModelInitTest {
     }
 
     @Test
+    fun `the closed book is reported after its last page has reached the server`() = main.runTest {
+        val closed = java.util.concurrent.CopyOnWriteArrayList<List<Int>>()
+        tracksProgress = true
+        val reporting = ReaderViewModel.Deps(
+            deps.api, history(), deps.pageInfo, deps.store, settings, deps.appScope,
+            onClosed = { id -> if (id == ID) closed += progressPuts.toList() },
+        )
+        val vm = reader(0, reporting)
+        loaded(vm)
+        vm.onPageChanged(2)
+        ViewModelStore().apply { put("reader", vm) }.clear()
+        withTimeout(10_000) { while (closed.isEmpty()) delay(20) }
+        assertEquals(listOf(listOf(3)), closed.toList())
+    }
+
+    @Test
     fun `two devices - what the other one read further opens here through the sync file alone`() = main.runTest {
         val here = history()
         here.record(ID, "t", 0, 3)

@@ -7,6 +7,7 @@ import com.sus7898.lrrviewer.data.AppSettings
 import com.sus7898.lrrviewer.data.FakeReadingProgressDao
 import com.sus7898.lrrviewer.data.FavoritesRepository
 import com.sus7898.lrrviewer.data.ReadingProgressRepository
+import com.sus7898.lrrviewer.data.WriteAccess
 import com.sus7898.lrrviewer.data.api.LrrApi
 import com.sus7898.lrrviewer.data.api.LrrAuthInterceptor
 import com.sus7898.lrrviewer.data.api.SearchQuery
@@ -40,6 +41,8 @@ class LibraryViewModelTest {
     private val searchStarts = java.util.Collections.synchronizedList(mutableListOf<String>())
     /** Full query strings of the searches. */
     private val searchUrls = java.util.Collections.synchronizedList(mutableListOf<okhttp3.HttpUrl>())
+    private val metadataRequests = java.util.concurrent.CopyOnWriteArrayList<String>()
+    @Volatile private var hasPassword = 1
     private val savedSorts = mutableListOf<Pair<String, String>>()
     /** Status of the second page (`start` > 0) and of the category list. */
     @Volatile private var moreCode = 200
@@ -85,7 +88,12 @@ class LibraryViewModelTest {
                         categoryRequests.incrementAndGet()
                         if (categoriesCode != 200) MockResponse().setResponseCode(categoriesCode) else MockResponse().setBody(categoriesBody)
                     }
-                    url.encodedPath == "/api/info" -> MockResponse().setBody("""{"name":"t","version":"0.9"}""")
+                    url.encodedPath == "/api/info" -> MockResponse().setBody("""{"name":"t","version":"0.9","has_password":"$hasPassword"}""")
+                    url.encodedPath.endsWith("/metadata") -> {
+                        val id = url.pathSegments[2]
+                        metadataRequests += id
+                        MockResponse().setBody("""{"arcid":"$id","title":"fresh $id","isnew":"false","progress":7,"pagecount":9,"tags":"rating:4"}""")
+                    }
                     else -> MockResponse().setResponseCode(404)
                 }
             }
@@ -95,7 +103,7 @@ class LibraryViewModelTest {
         api = LrrApi(OkHttpClient.Builder().addInterceptor(LrrAuthInterceptor(settings)).build(), settings)
     }
 
-    private fun newVm(saved: SavedStateHandle = SavedStateHandle()) = main.track(
+    private fun newVm(saved: SavedStateHandle = SavedStateHandle(), access: WriteAccess = WriteAccess(settings)) = main.track(
         LibraryViewModel(
             api = api,
             settings = settings,
@@ -103,6 +111,7 @@ class LibraryViewModelTest {
             progress = ReadingProgressRepository(FakeReadingProgressDao()),
             saveSort = { sortBy, order -> savedSorts += sortBy to order },
             saved = saved,
+            access = access,
         ),
     )
 
@@ -596,6 +605,46 @@ class LibraryViewModelTest {
         categoriesBody = """[{"id":"SET_1","name":"A"},{"id":"SET_2","name":"B"}]"""
         vm.refreshAll()
         withTimeout(10_000) { vm.state.first { it.categories.size == 2 } }
+    }
+
+    // ------------------------------------------------------------------ single cards (docs/design/2026-12-bundle-b.md B4)
+
+    @Test
+    fun `a closed book replaces its card in place, in the saved views too, without another search`() = main.runTest {
+        val vm = newVm()
+        loaded(vm, "a")
+        vm.loadMore()
+        withTimeout(10_000) { vm.state.first { it.items.size == 4 } }
+        vm.setQuery(vm.state.value.query.copy(hideCompleted = true)) // the same rows again in another view
+        withTimeout(10_000) { vm.state.first { !it.refreshing && !it.loading } }
+        val searches = searchStarts.size
+        val token = vm.state.value.restoreToken
+
+        vm.refreshArchives(setOf("b", "TANK_1", "elsewhere"))
+        withTimeout(10_000) { vm.state.first { s -> s.items.any { it.title == "fresh b" } } }
+        val s = vm.state.value
+        assertEquals(listOf("a", "b"), s.items.map { it.arcid })
+        val card = s.items[1]
+        assertEquals(7, card.progress)
+        assertEquals(4, card.rating)
+        assertEquals("", s.items[0].title)
+        assertEquals(token, s.restoreToken) // no scrolling
+
+        vm.back()
+        assertEquals(listOf("a", "b", "c", "d"), vm.state.value.items.map { it.arcid })
+        assertEquals("fresh b", vm.state.value.items[1].title)
+        assertEquals(searches, searchStarts.size)
+        assertEquals(listOf("b"), metadataRequests.toList())
+    }
+
+    @Test
+    fun `the server info read at start decides about writing for everyone`() = main.runTest {
+        hasPassword = 0
+        val access = WriteAccess(settings)
+        assertTrue(!access.allowed)
+        val vm = newVm(access = access)
+        withTimeout(10_000) { access.changes.first { it } }
+        assertTrue(vm.quick.canEdit)
     }
 
     // ------------------------------------------------------------------ server scan (docs/design/2026-12-bundle-a.md A4)

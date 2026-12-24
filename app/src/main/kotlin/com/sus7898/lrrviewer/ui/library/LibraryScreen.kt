@@ -44,8 +44,11 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import com.sus7898.lrrviewer.AppGraph
@@ -83,6 +86,7 @@ fun LibraryScreen(
             recordSearch = graph.settings::recordSearch,
             saveSort = { sortBy, order -> graph.settings.edit { it.copy(librarySortBy = sortBy, libraryOrder = order) } },
             saved = createSavedStateHandle(),
+            access = graph.writeAccess,
         )
     }
     val state by vm.state.collectAsStateWithLifecycle()
@@ -140,6 +144,15 @@ fun LibraryScreen(
 
     // Coming back from the detail screen: pick up hearts toggled there.
     LaunchedEffect(Unit) { vm.refreshFavorites() }
+
+    // Books read or changed meanwhile: only their cards are read again. A reader reports here once its last page is saved,
+    // which may be a moment after this screen is back.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(vm, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            graph.changedArchives.ids.collect { if (it.isNotEmpty()) vm.refreshArchives(graph.changedArchives.take()) }
+        }
+    }
 
     LaunchedEffect(pendingRequest) {
         pendingRequest?.let { request ->

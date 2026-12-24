@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.sus7898.lrrviewer.data.AppSettings
 import com.sus7898.lrrviewer.data.FavoritesRepository
 import com.sus7898.lrrviewer.data.ReadingProgressRepository
+import com.sus7898.lrrviewer.data.WriteAccess
 import com.sus7898.lrrviewer.data.api.LrrApi
 import com.sus7898.lrrviewer.ui.library.ArchiveQuickController
 import kotlinx.coroutines.flow.StateFlow
@@ -15,6 +16,7 @@ class HistoryViewModel(
     progress: ReadingProgressRepository,
     favorites: FavoritesRepository,
     settings: StateFlow<AppSettings>,
+    access: WriteAccess = WriteAccess(settings),
 ) : ViewModel() {
-    val quick = ArchiveQuickController(viewModelScope, api, favorites, progress, settings)
+    val quick = ArchiveQuickController(viewModelScope, api, favorites, progress, settings, access)
 }

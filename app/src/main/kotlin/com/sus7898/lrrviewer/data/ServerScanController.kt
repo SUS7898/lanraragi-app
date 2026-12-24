@@ -41,6 +41,7 @@ class ServerScanController(
     private val jobIntervalMs: Long = 2_000,
     private val tagJobTimeoutMs: Long = 5 * 60_000L,
     private val now: () -> Long = System::currentTimeMillis,
+    private val access: WriteAccess = WriteAccess(settings),
 ) {
     sealed interface Watcher {
         data object Unknown : Watcher
@@ -176,8 +177,8 @@ class ServerScanController(
     /** A thumbnail job finished and the screen has not cleared the image memory cache for it yet ([takeThumbsDone]). */
     @Volatile private var thumbsDoneUnseen = false
 
-    /** Write actions (all 🔑 on the server) are possible right now; see [canWrite]. */
-    val canWriteNow: Boolean get() = canWrite(settings.value, _state.value.info)
+    /** Write actions (all 🔑 on the server) are possible right now; see [WriteAccess]. */
+    val canWriteNow: Boolean get() = access.allowed
 
     init {
         // Another server or key: stop a tagging run (its job ids and results belong to the old server) and forget everything.
@@ -218,7 +219,10 @@ class ServerScanController(
     suspend fun checkWritable(): Boolean {
         if (!canWriteNow && _state.value.info == null) {
             val server = settings.value.serverUrl
-            attempt { api.info() }.getOrNull()?.let { i -> if (settings.value.serverUrl == server) _state.update { it.copy(info = i) } }
+            attempt { api.info() }.getOrNull()?.let { i ->
+                access.onServerInfo(server, i)
+                if (settings.value.serverUrl == server) _state.update { it.copy(info = i) }
+            }
         }
         return canWriteNow
     }
@@ -227,7 +231,9 @@ class ServerScanController(
     suspend fun loadStatus() {
         _state.update { it.copy(loadingStatus = true) }
         try {
+            val server = settings.value.serverUrl
             val info = attempt { api.info() }
+            info.getOrNull()?.let { access.onServerInfo(server, it) }
             _state.update { it.copy(info = info.getOrNull() ?: it.info, infoError = info.exceptionOrNull()?.userMessage()) }
 
             val watcher: Watcher = if (!canWriteNow) {
@@ -577,12 +583,6 @@ class ServerScanController(
     private fun Throwable.isMissingEndpoint(): Boolean = this is LrrException.HttpError && (code == 404 || code == 405)
 
     companion object {
-        /**
-         * 🔑 actions work with an API key, or on a server without a password. Without a key the server info must have been read:
-         * an unknown server counts as protected.
-         */
-        fun canWrite(settings: AppSettings, info: ServerInfo?): Boolean = settings.apiKey.isNotBlank() || (info != null && !info.has_password)
-
         /** Polls without any change before a scan counts as "nothing yet": 60 s for a quick scan, 3 min for a full one. */
         internal const val QUICK_NONE_POLLS = 20
         internal const val FULL_NONE_POLLS = 60

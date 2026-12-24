@@ -32,7 +32,7 @@ fun HistoryScreen(
     onOpenArchive: (String) -> Unit,
     onOpenReader: (String, Int) -> Unit,
 ) {
-    val vm: HistoryViewModel = viewModel { HistoryViewModel(graph.api, graph.progress, graph.favorites, graph.settingsState) }
+    val vm: HistoryViewModel = viewModel { HistoryViewModel(graph.api, graph.progress, graph.favorites, graph.settingsState, graph.writeAccess) }
     val entries by graph.progress.recent.collectAsStateWithLifecycle(initialValue = emptyList())
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }

@@ -7,6 +7,7 @@ import com.sus7898.lrrviewer.data.AppSettings
 import com.sus7898.lrrviewer.data.FavoritesRepository
 import com.sus7898.lrrviewer.data.ReadingProgress
 import com.sus7898.lrrviewer.data.ReadingProgressRepository
+import com.sus7898.lrrviewer.data.WriteAccess
 import com.sus7898.lrrviewer.data.api.Archive
 import com.sus7898.lrrviewer.data.api.Category
 import com.sus7898.lrrviewer.data.api.LrrApi
@@ -38,6 +39,7 @@ class LibraryViewModel(
     private val saveSort: suspend (String, String) -> Unit = { _, _ -> },
     /** Current query and search text, for when the system kills the process. The view stack is not saved. */
     private val saved: SavedStateHandle = SavedStateHandle(),
+    private val access: WriteAccess = WriteAccess(settings),
 ) : ViewModel() {
 
     data class UiState(
@@ -148,12 +150,7 @@ class LibraryViewModel(
     private var scrollOffset = 0
 
     /** Long-press quick sheet (cards, continue-reading row); its edits update the card in place. */
-    val quick = ArchiveQuickController(viewModelScope, api, favorites, progress, settings) { fresh ->
-        val swap = { items: List<Archive> -> items.map { if (it.arcid == fresh.arcid) fresh else it } }
-        _state.update { s -> s.copy(items = swap(s.items)) }
-        // Saved views too, so Back does not bring back old stars / NEW badges.
-        for (i in backStack.indices) backStack[i] = backStack[i].copy(items = swap(backStack[i].items))
-    }
+    val quick = ArchiveQuickController(viewModelScope, api, favorites, progress, settings, access, onArchiveChanged = ::replaceArchive)
 
     init {
         refresh()
@@ -534,6 +531,39 @@ class LibraryViewModel(
     fun consumeError() = _state.update { it.copy(error = null) }
     fun consumeMessage() = _state.update { it.copy(message = null) }
 
+    // ------------------------------------------------------------------ single cards
+
+    /**
+     * Books that were just closed: reads each one again and replaces its card, here and in the saved views. The list is
+     * neither fetched again nor reordered, and a card stays even when it no longer fits the filter.
+     */
+    fun refreshArchives(ids: Set<String>) {
+        val shown = HashSet<String>()
+        _state.value.items.mapTo(shown) { it.arcid }
+        backStack.forEach { view -> view.items.mapTo(shown) { it.arcid } }
+        val server = settings.value.serverUrl
+        for (id in ids) {
+            if (id.startsWith("TANK_") || id !in shown) continue
+            viewModelScope.launch {
+                val fresh = try {
+                    api.metadata(id)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    return@launch // the old card is better than an error nobody asked for
+                }
+                if (settings.value.serverUrl == server) replaceArchive(fresh)
+            }
+        }
+    }
+
+    private fun replaceArchive(fresh: Archive) {
+        val swap = { items: List<Archive> -> items.map { if (it.arcid == fresh.arcid) fresh else it } }
+        _state.update { s -> s.copy(items = swap(s.items)) }
+        // Saved views too, so Back does not bring back old stars / NEW badges.
+        for (i in backStack.indices) backStack[i] = backStack[i].copy(items = swap(backStack[i].items))
+    }
+
     // ------------------------------------------------------------------ quick sheet
 
     /** Long press on a card ([row] = null) or on a continue-reading entry ([row] = its history row). */
@@ -557,9 +587,13 @@ class LibraryViewModel(
                 _state.update { it.copy(categories = categories) }
             }
             favorites.refresh(categories)
+            val server = settings.value.serverUrl
             val info = runCatching { api.info() }.getOrNull()
             ensureActive()
-            if (info != null) _state.update { it.copy(serverInfo = info) }
+            if (info != null) {
+                access.onServerInfo(server, info)
+                _state.update { it.copy(serverInfo = info) }
+            }
         }
     }
 

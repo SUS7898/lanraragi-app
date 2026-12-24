@@ -52,7 +52,7 @@ fun ArchiveDetailScreen(
     onOpenPages: () -> Unit = {},
 ) {
     val vm: ArchiveDetailViewModel = viewModel(key = "detail_$id") {
-        ArchiveDetailViewModel(graph.api, graph.progress, graph.favorites, graph.pageInfo, graph.settingsState, id)
+        ArchiveDetailViewModel(graph.api, graph.progress, graph.favorites, graph.pageInfo, graph.settingsState, id, graph.writeAccess, graph.changedArchives::add)
     }
     val state by vm.state.collectAsStateWithLifecycle()
     val network by graph.networkStatus.collectAsStateWithLifecycle()
@@ -67,7 +67,12 @@ fun ArchiveDetailScreen(
     }
 
     LaunchedEffect(state.message) {
-        state.message?.let { snackbar.showSnackbar(it); vm.consumeMessage() }
+        val text = state.message ?: return@LaunchedEffect
+        try {
+            snackbar.showSnackbar(text)
+        } finally {
+            vm.consumeMessage(text) // also when the screen was left: not again on return (TROUBLESHOOTING K-6)
+        }
     }
 
     Scaffold(
@@ -220,7 +225,7 @@ private fun ArchiveContent(
 
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onToggleNew, enabled = !busy) { Text(if (archive.isnew) "NEW 해제" else "NEW 표시") }
+                OutlinedButton(onClick = onToggleNew, enabled = canEdit && !busy) { Text(if (archive.isnew) "NEW 해제" else "NEW 표시") }
                 OutlinedButton(onClick = onOpenPages) { Text("전체 페이지") }
                 OutlinedButton(onClick = onReextract, enabled = !busy) { Text("서버 재추출") }
             }

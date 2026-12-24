@@ -4,6 +4,7 @@ import com.sus7898.lrrviewer.data.AppSettings
 import com.sus7898.lrrviewer.data.FavoritesRepository
 import com.sus7898.lrrviewer.data.ReadingProgress
 import com.sus7898.lrrviewer.data.ReadingProgressRepository
+import com.sus7898.lrrviewer.data.WriteAccess
 import com.sus7898.lrrviewer.data.api.Archive
 import com.sus7898.lrrviewer.data.api.LrrApi
 import com.sus7898.lrrviewer.data.api.LrrException
@@ -30,6 +31,7 @@ class ArchiveQuickController(
     private val favorites: FavoritesRepository,
     private val progress: ReadingProgressRepository,
     private val settings: StateFlow<AppSettings>,
+    private val access: WriteAccess = WriteAccess(settings),
     /** A quick action changed [Archive] (stars, NEW): lets the owner update its list in place. */
     private val onArchiveChanged: (Archive) -> Unit = {},
 ) {
@@ -74,7 +76,7 @@ class ArchiveQuickController(
 
     private var serverTracksProgress: Boolean? = null
 
-    val canEdit: Boolean get() = settings.value.apiKey.isNotBlank()
+    val canEdit: Boolean get() = access.allowed
 
     /**
      * Opens the sheet for [arcid]. [known] = the archive from the caller's list (no request then); otherwise the metadata is
@@ -147,7 +149,7 @@ class ArchiveQuickController(
     private fun edit(failure: String, reload: Boolean, block: suspend (QuickState) -> Unit) {
         val s = _state.value ?: return
         if (!canEdit) {
-            _notice.value = Notice("설정에서 API 키를 입력해야 바꿀 수 있습니다.")
+            _notice.value = Notice(WriteAccess.NEEDS_KEY)
             return
         }
         scope.launch {
